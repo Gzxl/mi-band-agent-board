@@ -40,8 +40,12 @@ const alerts = []
 const messages = []
 const labels = {}
 const diagnostics = {}
+const band = {connected:true,foreground:false}
+const callbacks = []
+const schedule = (cb,ms) => {assert.equal(ms,4500);callbacks.push(cb)}
 const cfg = {alert:'notify',quietStart:-1}
 const context = {
+  getStore:name=>name==='band'?band:undefined,
   storage:{set:(k,v)=>{diagnostics[k]=v}}, home: live ? os.homedir() : '/mock',
   readDir: live ? fs.readdirSync : dir => replay && dir.endsWith('/12/12') ?
     Object.keys(archive).map(p=>p.split('/').pop()) : [file.slice(dir.length+1).split('/')[0]],
@@ -59,7 +63,10 @@ const context = {
   on(name,fn){handlers[name]=fn}, onConfig(){}, getConfig:()=>cfg, setInterval:fn=>timer=fn,
   publish:(name,b)=>{assert.equal(name,'board');board=b}
 }
-vm.runInNewContext(server,{Date:Clock, setInterval:context.setInterval,modules:{'miband/server':context,'./core.js':core}})
+function loadHost() {
+  vm.runInNewContext(server,{Date:Clock,setTimeout:schedule,setInterval:context.setInterval,modules:{'miband/server':context,'./core.js':core}})
+}
+loadHost()
 assert.equal(diagnostics.syncHealth.step,'published')
 if (live) {
   const app=makePage()
@@ -86,7 +93,10 @@ if (replay) {
   const track=[]
   let app
   for (const [time,id,turn,type] of events) {
-    now=Math.floor(Date.parse(time)/1000)
+    const stamp=Math.floor(Date.parse(time)/1000)
+    // The real host keeps polling even when no turn event arrives.
+    if (app) while (now + 60 < stamp) { now+=60; timer() }
+    now=stamp
     const path=file.replace(sid,sid.slice(0,-4)+String(id).padStart(4,'0'))
     archive[path]=(archive[path]||'')+JSON.stringify({timestamp:time,type:'event_msg',payload:{type,turn_id:String(turn)}})+'\n'
     handlers.refresh()
@@ -110,7 +120,8 @@ if (replay) {
   }
   assert.deepEqual(track,[1,2,3,2,1,0])
   assert.equal(app.page,0)
-  assert.deepEqual(alerts,[])
+  assert.equal(alerts.length,events.filter(e=>e[3]==='task_complete').length)
+  assert.ok(alerts.every(a=>a==='notify'))
   console.log(JSON.stringify({totals,begin:events[0][0],end:events[events.length-1][0],track,notifications:alerts.length,returnedToOverview:app.page===0}))
   process.exit(0)
 }
@@ -130,6 +141,9 @@ event('item_completed',{item:{type:'CommandExecution'}})
 assert.equal(states()[0],'running')
 event('task_complete')
 assert.equal(states()[0],'idle')
+assert.deepEqual(alerts.splice(0),['notify'])
+assert.equal(messages.at(-1)[0],'Codex 已完成')
+handlers.refresh()
 assert.deepEqual(alerts,[])
 event('task_started')
 event('request_user_input')
@@ -140,6 +154,10 @@ event('task_started')
 event('turn_failed')
 assert.equal(states()[0],'error')
 assert.deepEqual(alerts.splice(0),['notify','wake'])
+now+=901
+timer()
+assert.equal(states()[0],'idle')
+assert.deepEqual(alerts,[])
 event('task_started')
 hub=core.applyEvent(hub,'antigravity',{hookEventName:'PreInvocation'},now)
 now+=46
@@ -157,12 +175,13 @@ assert.deepEqual(states(),['offline','offline'])
 assert.deepEqual(alerts,[])
 event('task_complete')
 assert.equal(states()[0],'idle')
-function makePage() {
+assert.deepEqual(alerts.splice(0),['notify'])
+function makePage(overrides={}) {
   const ctx={Date:Clock,storage:{get(o){o.success(direction)},set(o){direction=o.value}},
     call:(name,args)=>{pending=()=>handlers[name](args)},
     vibrator:{vibrate(){}},setTimeout:(cb,ms)=>{if(ms===1500)finish=cb; return 1},clearTimeout(){},
     device:{getInfo:o=>o.success({screenWidth:192,screenHeight:490})}}
-  vm.runInNewContext(page,ctx)
+  vm.runInNewContext(page,Object.assign(ctx,overrides))
   const app=Object.assign(ctx.app,ctx.app.private)
   app.onInit()
   app.onShow()
@@ -199,11 +218,35 @@ if (process.argv.includes('--preview')) {
 }
 for(const angle of [90,270]) {
   assert.equal(app.bandAngle,angle)
+  let exits=0
+  app.$app={exit(){exits++}}
+  app.openMenu()
+  const menu=Array.from(app.bandMenu)
+  assert.deepEqual(menu.map(t=>t.key),angle===90?['flip','sync','exit']:['exit','sync','flip'])
+  const layout=menu.map((t,i)=>{
+    assert.equal(t.src,'/assets/status/'+t.key+'-'+angle+'.png')
+    const png=fs.readFileSync('agent-board'+t.src)
+    assert.equal(png.readUInt32BE(16),148)
+    assert.equal(png.readUInt32BE(20),132)
+    return {src:t.src,x:32,y:app.menuTop+i*144,w:148,h:132}
+  })
+  if(angle===90) fs.writeFileSync('dist/preview/band-layout-menu.json',JSON.stringify(layout))
+  assert.equal(exits,0)
+  app.selectBandTile(menu[angle===90?2:0].key)
+  assert.equal(app.menuOpen,false)
+  assert.equal(exits,1)
+  app.selectBandTile('exit')
+  assert.equal(exits,1)
   const names=Array.from(app.bandTiles,t=>t.key)
   assert.deepEqual(names,angle===90?['codex','antigravity']:['antigravity','codex'])
   if (angle===90) app.openFirstTile()
   else app.openSecondTile()
   inspectDetail(app,'codex')
+  app.openMenu()
+  assert.ok(!app.detailMenu.some(t=>t.key==='exit'))
+  app.selectBandTile('exit')
+  assert.equal(exits,1)
+  app.closeMenu()
   app.nextAgent()
   inspectDetail(app,'antigravity')
   app.previousAgent()
@@ -489,6 +532,8 @@ assert.equal(list().cnLabel,'待回答')
 assert.deepEqual(alerts.splice(0),['notify','wake'])
 poll(35)
 event('task_complete')
+assert.deepEqual(alerts.splice(0),['notify'])
+assert.deepEqual(messages.pop(),['Codex 已完成','手环 · Agent 看板'])
 poll(60)
 assert.deepEqual(alerts,[])
 event('task_started',{turn_id:'B'})
@@ -537,3 +582,142 @@ handlers.refresh()
 assert.equal(list().project,'self')
 assert.ok(!JSON.stringify(board).includes('/private/mock'))
 console.log('OK: label priority, privacy, explicit reasons, cancellation, one reminder, quiet hours and no backlog')
+
+// A notification is per turn, not per change in the total number of sessions.
+cfg.alert='notify'
+cfg.quietStart=-1
+alerts.length=0
+event('turn_aborted')
+function ag(conversationId,hookEventName,terminationReason='') {
+  core.applyEvent(hub,'antigravity',{conversationId,hookEventName,terminationReason,cwd:'/mock/board'},now)
+}
+ag('one','PreInvocation')
+ag('two','PreInvocation')
+timer()
+now+=2
+ag('one','Stop')
+timer()
+assert.equal(states()[1],'running')
+assert.deepEqual(messages.pop(),['Antigravity 已完成','board'])
+assert.deepEqual(alerts.splice(0),['notify'])
+assert.equal(diagnostics.lastNotification.submitted,true)
+assert.equal(diagnostics.lastNotification.kind,'done')
+handlers.refresh()
+now+=2
+ag('one','Stop')
+ag('two','Stop','USER_CANCELED')
+timer()
+assert.deepEqual(alerts,[])
+now+=2
+ag('one','PreInvocation')
+ag('two','PreInvocation')
+ag('one','Stop')
+ag('two','Stop')
+timer()
+assert.deepEqual(alerts.splice(0),['notify'])
+assert.equal(messages.pop()[0],'2 项已完成')
+now+=2
+ag('one','PreInvocation')
+ag('one','Stop')
+hook(8,'PermissionRequest','mixed')
+timer()
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+assert.match(messages.pop()[0],/待批准.*1 项完成/)
+hub={sessions:{}}
+event('task_started',{turn_id:'D'})
+now++
+core.applyEvent(hub,'codex',{session_id:sid,hook_event_name:'UserPromptSubmit'},now)
+now++
+core.applyEvent(hub,'codex',{session_id:sid,hook_event_name:'Stop'},now)
+timer()
+event('task_complete',{turn_id:'D'})
+handlers.refresh()
+assert.deepEqual(alerts.splice(0),['notify'])
+for (const mode of ['off','wake','disabled','quiet']) {
+  cfg.alert=mode==='wake'||mode==='off'?mode:'notify'
+  cfg.notifyDone=mode!=='disabled'
+  event('task_started',{turn_id:mode})
+  if (mode==='quiet') {
+    cfg.quietStart=new Clock(now*1000+2000).getHours()
+    cfg.quietEnd=(cfg.quietStart+1)%24
+  }
+  event('task_complete',{turn_id:mode})
+  cfg.alert='notify'
+  cfg.notifyDone=true
+  cfg.quietStart=-1
+  handlers.refresh()
+  assert.deepEqual(alerts.splice(0),mode==='wake'?['wake']:[])
+}
+now+=100
+ag('paused','Stop')
+timer()
+handlers.refresh()
+assert.deepEqual(alerts,[])
+event('task_started',{turn_id:'E'})
+event('task_complete',{turn_id:'E'})
+event('task_complete',{turn_id:'E'})
+assert.deepEqual(alerts.splice(0),['notify'])
+loadHost()
+handlers.refresh()
+assert.deepEqual(alerts,[])
+console.log('OK: completion alerts, muted modes, merged events, duplicate sources, pause, restart')
+
+band.foreground=true
+const pulses=[]
+const acknowledgements=[]
+let dismiss
+const target=makePage({
+  call(name,arg){assert.equal(name,'doneAck');acknowledgements.push(arg);handlers[name](arg)},
+  vibrator:{vibrate:opts=>pulses.push(opts.mode)},
+  setTimeout(cb,ms){if(ms===3000)dismiss=cb;return 1}
+})
+const desktop=makePage({device:{getInfo:o=>o.success({product:'wristkit preview',screenWidth:192,screenHeight:490})}})
+for(const angle of [90,270]) {
+  target.onConfig({orientation:String(angle)})
+  if(target.bandAngle!==angle) target.doFlip()
+  pulses.length=0
+  event('task_started',{turn_id:'live'+angle})
+  target.onStore('board',board)
+  event('task_complete',{turn_id:'live'+angle})
+  assert.equal(board.notice.agent,'codex')
+  desktop.onStore('board',board)
+  assert.equal(desktop.noticeText,'')
+  assert.equal(makePage().noticeText,'') // Freshly opened app receiving a cached board.
+  target.onStore('board',board)
+  target.onStore('board',board)
+  assert.equal(target.noticeText,'Codex 已完成')
+  assert.equal(target.noticeSrc,'/assets/detail/notice-codex-'+angle+'.png')
+  assert.deepEqual(pulses,['long'])
+  assert.deepEqual(acknowledgements.splice(0),[board.notice.id])
+  assert.equal(diagnostics.lastNotification.route,'board')
+  if(angle===90) fs.writeFileSync('dist/preview/band-layout-notice.json',JSON.stringify([
+    {src:target.noticeSrc,x:32,y:80,w:148,h:380}
+  ]))
+  dismiss()
+  assert.equal(target.noticeText,'')
+  callbacks.shift()()
+  assert.deepEqual(alerts,[])
+}
+for(const key of ['codex','antigravity','batch']) for(const angle of [90,270]) {
+  const png=fs.readFileSync('agent-board/assets/detail/notice-'+key+'-'+angle+'.png')
+  assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],[148,380])
+}
+event('task_started',{turn_id:'fallback'})
+event('task_complete',{turn_id:'fallback'})
+assert.equal(alerts.length,0)
+now+=5
+target.onStore('board',board)
+assert.equal(target.noticeText,'')
+callbacks.shift()()
+assert.deepEqual(alerts.splice(0),['notify'])
+assert.equal(diagnostics.lastNotification.route,'systemFallback')
+event('task_started',{turn_id:'hidden'})
+event('task_complete',{turn_id:'hidden'})
+target.onHide()
+target.onStore('board',board)
+assert.equal(target.noticeText,'')
+cfg.notifyDone=false
+callbacks.shift()()
+assert.deepEqual(alerts,[])
+assert.equal(callbacks.length,0)
+console.log('OK: foreground haptics, real-device ACK, no preview or cache replay, legacy fallback and mute')

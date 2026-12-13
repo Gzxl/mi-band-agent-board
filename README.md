@@ -1,8 +1,8 @@
 # Agent 看板 · 小米手环 9 NFC
 
-把手环横放在键盘旁，抬眼看 Codex 和 Antigravity 的进度。任务结束时安静回绿，遇到审批、提问或明确失败时才提醒。
+把手环横放在键盘旁，抬眼看 Codex 和 Antigravity 的进度。正常完成默认通知一次，遇到审批、提问或明确失败时也会提醒。取消保持静默。
 
-[下载 v0.0.3](https://github.com/Gzxl/mi-band-agent-board/releases/tag/v0.0.3) · [整体方案](docs/design.md) · [接入 Hook](docs/hooks.md) · [开发与验证](docs/development.md)
+[下载 v0.0.3](https://github.com/Gzxl/mi-band-agent-board/releases/tag/v0.0.3) · [开发日志与待办](docs/dev-log.md) · [整体方案](docs/design.md) · [接入 Hook](docs/hooks.md) · [开发与验证](docs/development.md)
 
 | 双 Agent 总览 | 运行中的任务 |
 | --- | --- |
@@ -16,16 +16,25 @@
 
 适配目标为小米手环 9 NFC 和 macOS 上的 [wristkit 0.5.0](https://github.com/zbysir/wristkit/tree/v0.5.0)。先在 wristkit 里完成手环连接。
 
-1. 下载 [agent-board-v0.0.3.zip](https://github.com/Gzxl/mi-band-agent-board/releases/download/v0.0.3/agent-board-v0.0.3.zip)，解压得到 `agent-board` 文件夹。也可直接使用本仓库同名目录。
+1. 下载 [agent-board-v0.0.3.zip](https://github.com/Gzxl/mi-band-agent-board/releases/download/v0.0.3/agent-board-v0.0.3.zip)，解压得到 `agent-board` 文件夹。也可使用完整源码中的同名目录。
 2. 在访达按 `⌘⇧G`，前往 `~/Library/Application Support/miband-pet/apps/`，放入整个文件夹。确认最终路径为 `apps/agent-board/manifest.json`。升级时先把旧目录移到 apps 外备份。
 3. 在 wristkit **右侧向下滚过看板设置**，找到 **App → Agent 看板**。核对读取 `~/.codex/sessions`、`~/.agent-hub` 和通知、点亮手环权限，接受后点 **允许**。显示「收回权限」即已授权。
 4. 点击「装到手环」或「更新」，再点「在手环上打开」。保持 Mac 上的 wristkit 运行，启动一次本地 Codex 任务。
 
 Codex 默认从本机会话文件获取状态。Mac 推送脚本随应用加载，无需单独运行 Node 服务。Antigravity 需要本地事件来源，已有兼容 `~/.agent-hub/state.json` 的用户可沿用，否则按 [Hook 接入指南](docs/hooks.md) 配置。可选接收脚本在完整源码中。
 
+## 安装后怎么打开设置
+
+- **退出和重开**　看板是独立的手环应用。横屏详情点中间回总览，长按总览，点「退出看板」。回到表盘后，从底部上滑打开应用列表，点「Agent 看板」即可重开。也可在 Mac 上点「在手环上打开」。旧版只有两个按钮时需先在 wristkit 更新手环应用。
+- **手环系统设置**　在应用列表点「设置」→「显示与亮度」调整亮屏时间。系统手势见[小米手环 9 操作说明](https://www.mi.com/ph/support/faq/details/KA-230116/)。
+- **看板设置**　在 Mac 打开 wristkit，左侧「预览」选「Agent 看板」，右侧顶部可以改方向、提醒、亮屏间隔和免打扰。下方「App」列表用于授权、更新和打开应用。长按横屏详情可打开「更多信息」。
+- **等你时保持亮屏**　仅在等待批准或回答时定时点亮，受免打扰和「不提醒」限制。间隔可设 5～60 秒，要短于手环自动熄屏时间。普通运行和空闲时仍按系统设置熄屏。
+
+![横屏总览长按菜单模拟预览](docs/images/menu.png)
+
 ## 让看板显示真实项目名
 
-从完整源码目录运行 `python3 hub/sync-labels.py` 即可同步一次。要在 Mac 登录后每 30 秒同步一次，可运行 `python3 hub/label-service.py install`。手环安装 ZIP 不含后台助手，已有用户可以单独下载[名称同步工具包](https://github.com/Gzxl/mi-band-agent-board/releases/download/v0.0.3/agent-board-labels-v0.0.3.zip)。详见[名称同步和隐私](docs/labels.md)。
+从 v0.0.3 完整源码目录运行 `python3 hub/sync-labels.py` 即可同步一次。要在 Mac 登录后每 30 秒同步一次，可运行 `python3 hub/label-service.py install`。手环安装 ZIP 不含后台助手。也可以单独下载[名称同步工具包](https://github.com/Gzxl/mi-band-agent-board/releases/download/v0.0.3/agent-board-labels-v0.0.3.zip)，详见[名称同步和隐私](docs/labels.md)。
 
 在 wristkit 的「项目简称」可填写 `demo=演示;web=网站`。项目简称优先，其次使用工作台项目名、仓库名或目录名。可关闭「显示会话标题」。标题为空时不会拿聊天内容补位。
 
@@ -33,14 +42,23 @@ Codex 默认从本机会话文件获取状态。Mac 推送脚本随应用加载�
 
 | 指示 | 含义 | 提醒 |
 | --- | --- | --- |
-| 🟢 空闲 | 任务已结束、取消或目前空闲 | 静默 |
+| 🟢 空闲 | 所有任务已结束或目前空闲 | 每项成功完成默认提醒一次，同时完成合并，取消静默 |
 | 🟡 运行中 | 有会话在执行 | 静默 |
 | 🔴 等你处理 / 异常 | 需要回答、批准或处理失败 | 等待默认 5 分钟后仅追加一次提醒 |
 | 未同步 | 没有可用数据或状态已过期 | 不猜测结果 |
 
 - 点卡片查看项目、会话标题、时长、进行数、完成数和可用额度。单任务的编号放在长按菜单的「更多信息」里。
 - 左右箭头在总览、Codex 和 Antigravity 间切换。上下滑动切换同一 Agent 的会话，也可点页码左右半区。点中间回总览。
+- 在 wristkit 的「Agent 看板」里打开「任务完成时提醒」，选择「发通知（手环震动）」。同一轮完成只提醒一次，其他会话仍在运行时也会收到。关闭此开关只会取消完成提醒。
 - 长按可翻转 180° 或手动同步。Mac 端可选择通知、只亮屏或关闭提醒，默认 23 点至次日 8 点免打扰。等待追加提醒可填 1～14 分钟，0 关闭。异常和任务完成都不追加提醒。
+
+## 完成时没有震动
+
+在 wristkit 的「App → Agent 看板」点「更新」，再点「在手环上打开」。在手环上长按总览可检查短震是否可用。确认 Mac 设置中选择了「发通知（手环震动）」并开启「任务完成时提醒」，且当前不在免打扰时段。
+
+![前台完成提醒模拟图](docs/images/completion.png)
+
+前台看板收到单独的完成提醒会显示 3 秒「已完成」并请求长震。轻点可提前关闭，默认不再重复发系统通知。退出后走系统通知，受手环自身的勿扰和通知设置影响。Mac 预览无法验证手环震动。详见[提醒与回执](docs/design.md#何时提醒)。
 
 ## 如果只看到时钟
 
@@ -58,4 +76,4 @@ Codex 默认从本机会话文件获取状态。Mac 推送脚本随应用加载�
 
 **隐私**　推送内容包含项目简称、工具名、任务状态、数量、耗时和可用额度。手环和通知可能被旁人看见。仓库不收集个人会话，安装时无需提供 GitHub 令牌或模型 API 密钥。
 
-**验证范围**　小米手环 9 NFC 已显示真实 Codex 任务。0.0.3 的横屏标题、等待原因和追加提醒已通过编译与模拟验证，仍待真机复核。不同固件的滑动手势、通知和亮屏效果可能有差异。
+**验证范围**　小米手环 9 NFC 已显示真实 Codex 任务。v0.0.3 已通过模拟测试和历史会话回放。前台完成提示、长震、退出和等待追加提醒仍待真机复核。测试时曾遇到 Mac 提交成功但手环未显示系统通知的情况。不同固件的滑动手势、通知和亮屏效果可能有差异。

@@ -135,8 +135,9 @@ export function applyEvent(state, agent, payload, now) {
 export function effective(s, now, opts) {
   const o = Object.assign({}, DEFAULTS, opts || {})
   const quiet = now - (s.lastTs || 0)
-  if (quiet > o.staleSec && (s.state === 'running' || s.state === 'waiting' || s.state === 'error'))
+  if (quiet > o.staleSec && (s.state === 'running' || s.state === 'waiting'))
     return { state: 'offline', since: s.lastTs }
+  if (s.state === 'error' && quiet > o.staleSec) return { state: 'idle', since: s.lastTs }
   if (s.state === 'done' && now - s.since > o.doneHoldSec) return { state: 'idle', since: s.since }
   return { state: s.state, since: s.since }
 }

@@ -14,7 +14,7 @@
     {
       "key": "orientation",
       "title": "屏幕方向",
-      "description": "首次同步请在右侧向下滚到「App」列表，在「Agent 看板」一行核对权限并点「允许」。已显示「收回权限」就无需再点。左右箭头切看板，上下滑动切会话，点中间回总览。详情长按可翻转或同步。",
+      "description": "首次同步请在右侧向下滚到「App」列表，在「Agent 看板」一行核对权限并点「允许」。已显示「收回权限」就无需再点。左右箭头切看板，上下滑动切会话，点中间回总览。横屏总览长按可翻转、同步或退出。退出后从手环应用列表重新打开。",
       "type": "select",
       "options": [
         { "value": "90", "label": "横屏（90°）" },
@@ -26,7 +26,7 @@
     {
       "key": "alert",
       "title": "状态变化提醒方式",
-      "description": "仅等你处理或明确异常时提醒。完成后静默回绿。",
+      "description": "适用于任务完成、待批准、待回答和明确异常。主动取消不提醒。",
       "type": "select",
       "options": [
         { "value": "notify", "label": "发通知（手环震动）" },
@@ -34,6 +34,13 @@
         { "value": "off", "label": "不提醒" }
       ],
       "default": "notify"
+    },
+    {
+      "key": "notifyDone",
+      "type": "bool",
+      "title": "任务完成时提醒",
+      "description": "通知模式下，前台看板会显示「已完成」并长震一次，需在手环上更新应用。后台使用系统通知。遵守上方提醒方式和夜间免打扰。",
+      "default": true
     },
     {
       "key": "remindMin",

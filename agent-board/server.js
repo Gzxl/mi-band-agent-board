@@ -7,6 +7,7 @@ import {
   readDir,
   stat,
   home,
+  getStore,
   getConfig,
   onConfig,
   notifyBand,
@@ -33,6 +34,9 @@ const indices = { codex: {}, antigravity: {} }
 const numbers = { codex: 0, antigravity: 0 }
 const focus = {}
 const lastRequests = {}
+const completed = Object.create(null)
+const pendingDone = Object.create(null)
+let baseline = 0
 let openRequests = {}
 let lastCheck = 0
 let reminders = {}
@@ -124,10 +128,46 @@ function inQuietHours(cfg) {
   return start < end ? h >= start && h < end : h >= start || h < end
 }
 
-function safeNotify(title, body) {
+function safeNotify(title, body, kind, route) {
+  let submitted = false
   try {
     notifyBand(title, body)
+    submitted = true
   } catch (e) {}
+  // Record the host call result only. A successful call cannot confirm vibration.
+  try {
+    storage.set('lastNotification', { at: Date.now(), kind: kind || 'attention', route: route || 'system', submitted })
+  } catch (e) {}
+}
+
+// Foreground apps can display and vibrate directly. Older builds and other
+// foreground apps won't acknowledge the event, so retain the system path.
+function completionNotice(title, body, agent) {
+  const band = getStore('band')
+  if (!band || !band.connected || !band.foreground) {
+    safeNotify(title, body, 'done')
+    return
+  }
+  const id = epoch + '/' + (revision + 1)
+  const at = Date.now()
+  pendingDone[id] = { title, body, at }
+  setTimeout(() => finishNotice(id, false), 4500)
+  return { id, at, agent }
+}
+
+function finishNotice(id, received) {
+  const item = pendingDone[id]
+  if (!item) return
+  delete pendingDone[id]
+  if (received) {
+    storage.set('lastNotification', { at: Date.now(), kind: 'done', route: 'board', received: true })
+    return
+  }
+  const cfg = getConfig() || {}
+  if (Date.now() - item.at < 10000 && cfg.notifyDone !== false &&
+      (cfg.alert || 'notify') === 'notify' && !inQuietHours(cfg)) {
+    safeNotify(item.title, item.body, 'done', 'systemFallback')
+  }
 }
 
 function safeWake() {
@@ -287,7 +327,7 @@ function buildCards(sessions, now, requests) {
       const s = sessions[id]
       if (!s || s.agent !== agent || now - s.lastTs > DEFAULTS.sessionTtlSec) continue
       doneCount += s.doneCount || 0
-      if (s.state === 'done' || s.state === 'idle') {
+      if (s.state === 'done' || s.state === 'idle' || (s.state === 'error' && s.lastTs && now - s.lastTs > DEFAULTS.staleSec)) {
         if (ids[id] && s.state === 'done') ended.push(ids[id])
         delete ids[id]
         continue
@@ -328,7 +368,38 @@ function buildCards(sessions, now, requests) {
   })
 }
 
-function checkAlerts(cards, requests, now) {
+// Track successful turns independently of the aggregate card. A short task can
+// finish between polls, and another session can still be running on the card.
+function newCompletions(sessions, now, continuous) {
+  const result = []
+  if (!continuous) baseline = now
+  for (const id of Object.keys(completed)) {
+    if (now - completed[id].at > DEFAULTS.sessionTtlSec) delete completed[id]
+  }
+  for (const id of Object.keys(sessions)) {
+    const s = sessions[id]
+    if (!s || s.state !== 'done' || !NAMES[s.agent]) continue
+    const at = s.since || s.lastTs
+    if (!at || at > now || now - at > 15) continue
+    const prev = completed[id]
+    // Hook and session log may describe the same turn with different timestamps.
+    if (prev) {
+      if (at < prev.at) continue
+      const sameTurn = prev.turnId && s.turnId
+        ? prev.turnId === s.turnId
+        : at === prev.at || (s.turnStart && (s.turnStart < prev.at || s.turnStart === prev.start))
+      if (sameTurn) {
+        if (s.turnId) prev.turnId = s.turnId
+        continue
+      }
+    }
+    completed[id] = { at, turnId: s.turnId, start: s.turnStart }
+    if (continuous && at >= baseline) result.push(s)
+  }
+  return result
+}
+
+function checkAlerts(cards, requests, sessions, now) {
   const cfg = getConfig() || {}
   const mode = cfg.alert || 'notify'
   const enabled = mode !== 'off' && !inQuietHours(cfg)
@@ -337,6 +408,9 @@ function checkAlerts(cards, requests, now) {
   const minutes = Math.floor(Number(cfg.remindMin == null ? 5 : cfg.remindMin))
   const delay = minutes > 0 && minutes <= 14 ? minutes * 60 : 0
   const continuous = lastCheck && now >= lastCheck && now - lastCheck < 90
+  // Consume completions even when muted, so changing settings never replays them.
+  const done = newCompletions(sessions, now, continuous)
+  if (cfg.notifyDone === false) done.length = 0
   const next = {}
   openRequests = {}
   // A reminder is armed only for a new waiting request. Expire the timer
@@ -359,27 +433,39 @@ function checkAlerts(cards, requests, now) {
   }
   lastCheck = now
   if (!enabled) return
+  let notice
   const batch = fresh.concat(repeat)
-  if (batch.length) {
+  if (batch.length || done.length) {
     const first = batch[0]
-    const n = first.view
     if (mode === 'notify') {
-      if (batch.length === 1) {
+      const suffix = done.length ? ' · ' + done.length + ' 项完成' : ''
+      if (!first) {
+        const title = done.length === 1 ? NAMES[done[0].agent] + ' 已完成' : done.length + ' 项已完成'
+        const labels = done.slice(0, 3).map(s => {
+          const name = [s.project, s.title].filter(Boolean).join(' · ')
+          return done.length === 1 ? name || '任务已完成' : [NAMES[s.agent], name].filter(Boolean).join(' ')
+        })
+        notice = completionNotice(title, labels.join(' · '), done.length === 1 ? done[0].agent : 'batch')
+      } else if (batch.length === 1) {
+        const n = first.view
         const reason = repeat.length ? '仍' + n.cnLabel + ' · ' + minutes + '分钟' : n.cnLabel
         const count = cards.find(c => c.agent === first.agent).active
         const summary = [n.project, n.title].filter(Boolean).join(' · ')
         const prefix = count > 1 || !summary ? '#' + (n.no < 10 ? '0' : '') + n.no + ' ' : ''
-        safeNotify(NAMES[first.agent] + ' ' + reason, (prefix + summary).trim())
+        safeNotify(NAMES[first.agent] + ' ' + reason + suffix, (prefix + summary).trim())
       } else {
         const labels = batch.slice(0, 3).map(r => {
           const t = r.view
           return [NAMES[r.agent], t.project, '#' + t.no, t.cnLabel].filter(Boolean).join(' ')
         })
-        safeNotify(batch.length + ' 项' + (fresh.length ? '需要处理' : '仍在等待'), labels.join(' · '))
+        safeNotify(batch.length + ' 项' + (fresh.length ? '需要处理' : '仍在等待') + suffix, labels.join(' · '))
       }
     }
-    safeWake()
-    lastWakeAt = now
+    // A completion notification should not force a closed board back to the front.
+    if (batch.length || mode === 'wake') {
+      safeWake()
+      lastWakeAt = now
+    }
   }
   if (cfg.keepAwake && cards.some(c => c.state === 'waiting')) {
     const gap = Math.max(5, Math.min(60, Number(cfg.keepAwakeSec) || 50))
@@ -388,6 +474,7 @@ function checkAlerts(cards, requests, now) {
       lastWakeAt = now
     }
   }
+  return notice
 }
 
 function sync(force, pageOnly) {
@@ -399,10 +486,10 @@ function sync(force, pageOnly) {
   }
   const requests = {}
   const cards = buildCards(sessions, now, requests)
-  checkAlerts(cards, requests, now)
+  const notice = checkAlerts(cards, requests, sessions, now)
   const key = JSON.stringify(cards)
-  if (force || key !== lastPushKey || now - lastPushAt >= 30) {
-    publish('board', { cards, sentAt: now, epoch, revision: ++revision })
+  if (notice || force || key !== lastPushKey || now - lastPushAt >= 30) {
+    publish('board', { cards, sentAt: now, epoch, revision: ++revision, notice })
     health('published',cards)
     lastPushKey = key
     lastPushAt = now
@@ -417,6 +504,7 @@ function run(force, pageOnly) {
 }
 
 health('started')
+on('doneAck', id => finishNotice(id, true))
 on('page', req => {
   if (!req || (req.agent !== 'codex' && req.agent !== 'antigravity') || req.epoch !== epoch) return
   focus[req.agent] = Number(req.no)

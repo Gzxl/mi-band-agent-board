@@ -96,6 +96,73 @@ func piece(_ key: String, _ width: Int, _ height: Int, paint: () -> Void) throws
 }
 let soft = rgb(0xa7c1d6)
 func chinese(_ size: CGFloat) -> NSFont { NSFont(name:"PingFangSC-Semibold", size:size)! }
+for (key, name) in ["codex":"Codex", "antigravity":"Antigravity", "batch":"多项任务"] {
+    try piece("notice-"+key,380,148) {
+        let card = NSBezierPath(roundedRect:NSRect(x:2,y:2,width:376,height:144),xRadius:32,yRadius:32)
+        rgb(0x061c13).setFill()
+        card.fill()
+        rgb(0x237d51).setStroke()
+        card.lineWidth = 3
+        card.stroke()
+        label(name,190,107,chinese(34),.white)
+        let check = NSBezierPath()
+        check.move(to:NSPoint(x:79,y:51))
+        check.line(to:NSPoint(x:94,y:36))
+        check.line(to:NSPoint(x:121,y:67))
+        check.lineCapStyle = .round
+        check.lineJoinStyle = .round
+        check.lineWidth = 8
+        rgb(0x43ed98).setStroke()
+        check.stroke()
+        label("已完成",219,52,chinese(54),rgb(0x43ed98))
+    }
+}
+// Three 132 × 148 targets and two 12-point gaps fill the 420-point menu.
+for (key, title, tint, background) in [
+    ("flip", "翻转 180°", 0xd6e8ff, 0x111d2d),
+    ("sync", "立即同步", 0x70e7ff, 0x05232a),
+    ("exit", "退出看板", 0xff9693, 0x2c1016)
+] {
+    for angle in [90, 270] {
+        try bitmap(132,148,angle,"agent-board/assets/status/\(key)-\(angle).png") {
+            let color = rgb(tint)
+            let card = NSBezierPath(roundedRect:NSRect(x:1,y:1,width:130,height:146),xRadius:24,yRadius:24)
+            rgb(background).setFill()
+            card.fill()
+            color.withAlphaComponent(0.48).setStroke()
+            card.lineWidth = 2
+            card.stroke()
+            let icon = NSBezierPath()
+            icon.lineWidth = 5
+            icon.lineCapStyle = .round
+            icon.lineJoinStyle = .round
+            func line(_ points: [(CGFloat, CGFloat)]) {
+                for (i, p) in points.enumerated() {
+                    let pt = NSPoint(x:66+p.0, y:99+p.1)
+                    if i == 0 { icon.move(to:pt) } else { icon.line(to:pt) }
+                }
+            }
+            if key == "exit" {
+                line([(1,12),(1,21),(-20,21),(-20,-21),(1,-21),(1,-12)])
+                line([(-7,0),(23,0)])
+                line([(13,10),(23,0),(13,-10)])
+            } else if key == "sync" {
+                icon.appendArc(withCenter:NSPoint(x:66,y:99),radius:20,startAngle:176,endAngle:25,clockwise:true)
+                line([(6,9),(19,8),(20,21)])
+                icon.move(to:NSPoint(x:86,y:98))
+                icon.appendArc(withCenter:NSPoint(x:66,y:99),radius:20,startAngle:-4,endAngle:-155,clockwise:true)
+                line([(-6,-9),(-19,-8),(-20,-21)])
+            } else {
+                icon.move(to:NSPoint(x:56,y:81))
+                icon.appendArc(withCenter:NSPoint(x:69,y:99),radius:18,startAngle:-90,endAngle:180,clockwise:false)
+                line([(-26,11),(-15,0),(-4,11)])
+            }
+            color.setStroke()
+            icon.stroke()
+            label(title,66,43,chinese(key == "flip" ? 26 : 28),color)
+        }
+    }
+}
 for agent in ["codex","antigravity"] {
     try piece(agent,184,64) {
         let name = agent == "codex" ? "Codex" : "Antigravity"

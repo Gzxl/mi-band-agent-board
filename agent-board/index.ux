@@ -5,7 +5,11 @@
     @swipe="(e) => onSwipe(e.direction)"
     @longpress="openMenu"
   >
-    <div if="{{bandLandscape && menuOpen && page}}" class="detail-menu" style="top: {{menuTop}}px">
+    <div if="{{noticeText}}" class="notice" style="height: {{pageH}}px" @click="dismissNotice">
+      <image if="{{bandLandscape}}" class="notice-image" src="{{noticeSrc}}"></image>
+      <text else class="notice-text">{{noticeText}}</text>
+    </div>
+    <div elif="{{bandLandscape && menuOpen && page}}" class="detail-menu" style="top: {{menuTop}}px">
       <image class="detail-action" for="{{detailMenu}}" tid="key" src="{{$item.src}}" @click="selectBandTile($item.key)"></image>
     </div>
     <div elif="{{bandLandscape && menuOpen}}" class="band-menu" style="top: {{menuTop}}px">
@@ -317,6 +321,8 @@ export default {
     vDetailTop: 120,
     vDetailH: 300,
     clock: '00:00',
+    noticeText: '',
+    noticeSrc: '',
     cards: [],
     detail: {}
   },
@@ -345,6 +351,7 @@ export default {
     this.tick()
     device.getInfo({
       success: (info) => {
+        this.isBand = info.product !== 'wristkit preview'
         if (info.screenWidth && info.screenHeight) {
           this.pageH = Math.round(info.screenHeight * 212 / info.screenWidth)
         }
@@ -356,6 +363,7 @@ export default {
 
   onHide() {
     this.shown = false
+    this.dismissNotice()
     this.clearFinish()
     clearTimeout(this.clockTimer)
     this.closeMenu()
@@ -365,6 +373,7 @@ export default {
 
   onDestroy() {
     this.shown = false
+    this.dismissNotice()
     this.clearFinish()
     clearTimeout(this.clockTimer)
     this.closeMenu()
@@ -414,6 +423,27 @@ export default {
     this.renderAll()
   },
 
+  dismissNotice() {
+    clearTimeout(this.noticeTimer)
+    this.noticeText = ''
+  },
+
+  showCompletion(notice) {
+    if (!this.shown || !this.isBand || !notice || !notice.id) return
+    const age = Date.now() - notice.at
+    if (!(age >= -2000 && age < 4000)) return
+    const agent = notice.agent
+    const title = agent === 'codex' ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : '多项任务'
+    this.dismissNotice()
+    this.noticeSrc = '/assets/detail/notice-' + agent + '-' + this.bandAngle + '.png'
+    this.noticeText = title + ' 已完成'
+    this.noticeTimer = setTimeout(() => this.dismissNotice(), 3000)
+    try {
+      vibrator.vibrate({ mode: 'long' })
+      call('doneAck', notice.id)
+    } catch (e) {} // Without an acknowledgement the Mac falls back to a notification.
+  },
+
   onStore(name, value) {
     if (name === 'config') return this.onConfig(value)
     if (name !== 'board' || !value) return
@@ -425,6 +455,9 @@ export default {
     if (this.epoch !== value.epoch) {
       this.clearFinish()
       this.selected = {}
+    } else if (valid && value.notice) {
+      // Never alert on a cached snapshot at launch or after a host restart.
+      this.showCompletion(value.notice)
     }
     this.epoch = value.epoch
     this.revision = value.revision
@@ -446,10 +479,10 @@ export default {
         this.finished = { agent: current.agent, state: 'finished', no, project: old.project, dur: old.dur }
         this.finishTimer = setTimeout(() => {
           this.clearFinish()
-          if (this.page && this.rawCards[this.page - 1].state === 'idle') this.setPage(0)
+          if (this.page && this.rawCards[this.page - 1].state === 'idle') this.setPage(0, true)
           else this.renderAll()
         }, 1500)
-      } else if (!this.finished && no && updated.state === 'idle') this.setPage(0)
+      } else if (!this.finished && no && updated.state === 'idle') this.setPage(0, true)
     }
     this.renderAll()
     this.tick()
@@ -605,7 +638,8 @@ export default {
     this.bandTiles = tiles
     this.firstImages = tiles[0].images
     this.secondImages = tiles[1].images
-    const actions = angle === 90 ? ['flip', 'sync'] : ['sync', 'flip']
+    const actions = ['flip', 'sync', 'exit']
+    if (angle === 270) actions.reverse()
     this.bandMenu = actions.map((action) => ({
       key: action, src: '/assets/status/' + action + '-' + angle + '.png'
     }))
@@ -620,7 +654,11 @@ export default {
   },
 
   selectBandTile(key) {
-    if (key === 'more' || key === 'less') {
+    if (key === 'exit') {
+      if (!this.menuOpen || this.page !== 0) return
+      this.closeMenu()
+      this.$app.exit()
+    } else if (key === 'more' || key === 'less') {
       this.closeMenu()
       this.more = key === 'more'
       this.renderAll()
@@ -667,7 +705,7 @@ export default {
     call('refresh')
   },
 
-  setPage(idx) {
+  setPage(idx, silent) {
     this.closeMenu()
     const next = ((idx % 3) + 3) % 3
     if (next === this.page) return
@@ -675,7 +713,7 @@ export default {
     this.pendingPage = ''
     this.more = false
     this.page = next
-    buzz()
+    if (!silent) buzz()
     this.renderAll()
   },
 
@@ -742,6 +780,22 @@ export default {
   background-color: #000000;
 }
 
+.notice {
+  width: 212px;
+  justify-content: center;
+  align-items: center;
+  background-color: #000000;
+}
+.notice-image {
+  width: 148px;
+  height: 380px;
+}
+.notice-text {
+  width: 190px;
+  color: #43ed98;
+  font-size: 24px;
+  text-align: center;
+}
 .overview {
   position: absolute;
   left: 0px;
@@ -774,13 +828,13 @@ export default {
 }
 .band-menu {
   position: absolute;
-  left: 26px;
-  width: 160px;
+  left: 32px;
+  width: 148px;
   flex-direction: column;
 }
 .band-action {
-  width: 160px;
-  height: 204px;
+  width: 148px;
+  height: 132px;
   margin-bottom: 12px;
 }
 .band-tiles {
