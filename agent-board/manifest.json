@@ -1,0 +1,67 @@
+{
+  "name": "agent-board",
+  "version": "0.0.2",
+  "title": "Agent 看板",
+  "order": -1,
+  "permissions": {
+    "notify": true,
+    "read": [
+      "~/.agent-hub",
+      "~/.codex/sessions"
+    ]
+  },
+  "settings": [
+    {
+      "key": "orientation",
+      "title": "屏幕方向",
+      "description": "首次同步请在右侧向下滚到「App」列表，在「Agent 看板」一行核对权限并点「允许」。已显示「收回权限」就无需再点。左右箭头切看板，上下滑动切会话，点中间回总览。详情长按可翻转或同步。",
+      "type": "select",
+      "options": [
+        { "value": "90", "label": "横屏（90°）" },
+        { "value": "270", "label": "横屏翻转（270°，换充电线朝向）" },
+        { "value": "0", "label": "竖屏" }
+      ],
+      "default": "90"
+    },
+    {
+      "key": "alert",
+      "title": "状态变化提醒方式",
+      "description": "仅等你处理或明确异常时提醒。完成后静默回绿。",
+      "type": "select",
+      "options": [
+        { "value": "notify", "label": "发通知（手环震动）" },
+        { "value": "wake", "label": "只亮屏（切到看板）" },
+        { "value": "off", "label": "不提醒" }
+      ],
+      "default": "notify"
+    },
+    {
+      "key": "keepAwake",
+      "title": "等你时保持亮屏",
+      "description": "有 agent 等你批准/回答时定时点亮手环（较费电）",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "keepAwakeSec",
+      "title": "亮屏间隔（秒）",
+      "description": "建议设为略小于手环熄屏时长（5～60 秒）",
+      "type": "number",
+      "default": 50
+    },
+    {
+      "key": "quietStart",
+      "title": "夜间免打扰开始（小时）",
+      "description": "0～23；填 -1 关闭免打扰",
+      "type": "number",
+      "default": 23
+    },
+    {
+      "key": "quietEnd",
+      "title": "夜间免打扰结束（小时）",
+      "description": "0～23",
+      "type": "number",
+      "default": 8
+    }
+  ]
+}

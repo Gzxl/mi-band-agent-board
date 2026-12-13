@@ -1,0 +1,211 @@
+import AppKit
+
+// Draw the UI components directly in the two physical screen orientations.
+func rgb(_ n: Int) -> NSColor {
+    NSColor(srgbRed: CGFloat((n>>16)&255)/255, green: CGFloat((n>>8)&255)/255,
+            blue: CGFloat(n&255)/255, alpha: 1)
+}
+func bitmap(_ width: Int, _ height: Int, _ angle: Int, _ path: String, draw: () -> Void) throws {
+    let w = angle == 0 ? width : height
+    let h = angle == 0 ? height : width
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)!
+    let ctx = NSGraphicsContext.current!.cgContext
+    ctx.translateBy(x: CGFloat(w)/2, y: CGFloat(h)/2)
+    ctx.rotate(by: -CGFloat(angle) * .pi/180)
+    ctx.translateBy(x: -CGFloat(width)/2, y: -CGFloat(height)/2)
+    NSColor.black.setFill()
+    NSRect(x: 0,y: 0,width: width,height: height).fill()
+    draw()
+    NSGraphicsContext.restoreGraphicsState()
+    try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
+}
+func label(_ text: String, _ x: CGFloat, _ y: CGFloat, _ font: NSFont, _ color: NSColor) {
+    let str = NSAttributedString(string: text, attributes: [.font:font, .foregroundColor:color])
+    let size = str.size()
+    str.draw(at: NSPoint(x: round(x-size.width/2), y: round(y-size.height/2)))
+}
+let states: [String:(String, Int)] = [
+    "idle":("空闲",0x43ed98), "running":("运行中",0xffd338),
+    "waiting":("等你处理",0xff585e), "error":("异常",0xff585e),
+    "offline":("未同步",0xa1afbe)
+]
+func tile(_ agent: String, _ key: String) {
+    let (text, hex) = states[key]!
+    let accent = rgb(hex)
+    let area = NSBezierPath(roundedRect: NSRect(x: 1,y: 1,width: 198,height: 118), xRadius: 26,yRadius: 26)
+    accent.withAlphaComponent(0.105).setFill()
+    area.fill()
+    accent.withAlphaComponent(0.44).setStroke()
+    area.lineWidth = 2
+    area.stroke()
+    let name = agent == "codex" ? "Codex" : "Antigravity"
+    let font = NSFont.systemFont(ofSize: 23, weight: .semibold)
+    let x = round(100 - ((name as NSString).size(withAttributes:[.font:font]).width + 37)/2)
+    let lamp = NSBezierPath(ovalIn:NSRect(x:x,y:72,width:26,height:26))
+    if key == "offline" {
+        accent.setStroke()
+        lamp.lineWidth = 3
+        lamp.stroke()
+    } else {
+        accent.withAlphaComponent(0.18).setFill()
+        NSBezierPath(ovalIn:NSRect(x:x-5,y:67,width:36,height:36)).fill()
+        accent.setFill()
+        lamp.fill()
+    }
+    label(name, 118.5, 85, font, .white)
+    label(text, 100, 38, NSFont(name:"PingFangSC-Semibold", size: text.count == 4 ? 40 : 45)!, accent)
+}
+func digit(_ c: Character) {
+    label(String(c), 15, 27, NSFont.monospacedDigitSystemFont(ofSize: 46, weight: .bold), .white)
+}
+for angle in [90,270] {
+    for agent in ["codex","antigravity"] {
+        for key in states.keys {
+            try bitmap(200,120,angle,"agent-board/assets/status/\(agent)-\(key)-\(angle).png") { tile(agent,key) }
+        }
+    }
+    for c in "0123456789:" {
+        let name = c == ":" ? "colon" : String(c)
+        try bitmap(30,54,angle,"agent-board/assets/clock/\(name)-\(angle).png") { digit(c) }
+    }
+}
+try bitmap(541,212,0,"band-preview.png") {
+    let ctx = NSGraphicsContext.current!.cgContext
+    func place(_ x: Int, _ y: Int, draw: () -> Void) {
+        ctx.saveGState()
+        ctx.translateBy(x: CGFloat(x), y: CGFloat(y))
+        draw()
+        ctx.restoreGState()
+    }
+    for (i,c) in "16:28".enumerated() { place(195+i*30,150) { digit(c) } }
+    place(64,26) { tile("codex","running") }
+    place(276,26) { tile("antigravity","waiting") }
+}
+
+let detailDir = "agent-board/assets/detail"
+try FileManager.default.createDirectory(atPath:detailDir, withIntermediateDirectories:true)
+let statusLabels = states.merging(["approve":("待批准",0xff585e), "answer":("待回答",0xff585e)]) { old,_ in old }
+func piece(_ key: String, _ width: Int, _ height: Int, paint: () -> Void) throws {
+    for angle in [90,270] {
+        try bitmap(width,height,angle,"\(detailDir)/\(key)-\(angle).png", draw:paint)
+    }
+}
+let soft = rgb(0xa7c1d6)
+func chinese(_ size: CGFloat) -> NSFont { NSFont(name:"PingFangSC-Semibold", size:size)! }
+for agent in ["codex","antigravity"] {
+    try piece(agent,184,64) {
+        let name = agent == "codex" ? "Codex" : "Antigravity"
+        let font = NSFont.systemFont(ofSize:agent == "codex" ? 38 : 30, weight:.bold)
+        let width = (name as NSString).size(withAttributes:[.font:font]).width
+        label(name,5+width/2,32,font,.white)
+    }
+}
+for (key, (title, color)) in statusLabels {
+    try piece(key,200,64) {
+        let size: CGFloat = title.count == 4 ? 48 : 51
+        label(title,196-CGFloat(title.count)*size/2,32,chinese(size),rgb(color))
+    }
+}
+for (key,text) in ["used":"已用","active":"进行","donecount":"完成","tool":"工具","project":"项目","back":"轻点返回","sync":"请检查电脑连接","empty":"暂无任务","blank":"暂无记录"] {
+    let w = text.count*34
+    try piece(key,w,44) { label(text,CGFloat(w)/2,22,chinese(31),soft) }
+}
+try piece("timer",40,44) {
+    let path = NSBezierPath(ovalIn:NSRect(x:3,y:7,width:30,height:30))
+    path.move(to:NSPoint(x:18,y:31))
+    path.line(to:NSPoint(x:18,y:22))
+    path.line(to:NSPoint(x:25,y:18))
+    path.lineWidth = 3
+    path.lineCapStyle = .round
+    soft.setStroke()
+    path.stroke()
+}
+let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.%+<>/()?~: …理财手环项目看板工作空间桌面文件夹个人开发测试代码学习助手工具服务应用前后端数据自动化脚本设计新建管理系统智能本地模型网站小程序移动客户端笔记旅行照片"
+for c in Set(alphabet) {
+    let code = Int(c.unicodeScalars.first!.value)
+    let width = c == " " ? 12 : (code > 127 ? 34 : 21)
+    try piece("g\(code)",width,44) {
+        let font = code > 127 ? chinese(32) : NSFont.monospacedSystemFont(ofSize:32,weight:.semibold)
+        label(String(c),CGFloat(width)/2,22,font,.white)
+    }
+}
+
+for side in ["prev","next"] {
+    try piece(side,68,140) {
+        let area = NSBezierPath(roundedRect:NSRect(x:6,y:14,width:56,height:112),xRadius:27,yRadius:27)
+        rgb(0x132330).setFill()
+        area.fill()
+        let arrow = NSBezierPath()
+        let d:CGFloat = side == "prev" ? -1 : 1
+        arrow.move(to:NSPoint(x:34-8*d,y:88))
+        arrow.line(to:NSPoint(x:34+8*d,y:70))
+        arrow.line(to:NSPoint(x:34-8*d,y:52))
+        arrow.lineWidth = 6
+        arrow.lineCapStyle = .round
+        arrow.lineJoinStyle = .round
+        rgb(0xbfe2ff).setStroke()
+        arrow.stroke()
+    }
+}
+
+// 0.0.2: composable counters keep the asset count independent of session count.
+for key in ["running","waiting","error"] {
+    try piece("frame-"+key,200,120) {
+        let area = NSBezierPath(roundedRect:NSRect(x:1,y:1,width:198,height:118), xRadius:26,yRadius:26)
+        rgb(states[key]!.1).withAlphaComponent(0.5).setStroke()
+        area.lineWidth = 2
+        area.stroke()
+    }
+    for agent in ["codex","antigravity"] {
+        try piece(agent+"-"+key,200,40) {
+            let color = rgb(states[key]!.1)
+            let name = agent == "codex" ? "Codex" : "Antigravity"
+            let font = NSFont.systemFont(ofSize:23,weight:.semibold)
+            let w = (name as NSString).size(withAttributes:[.font:font]).width
+            let x = (200-w-33)/2
+            color.setFill()
+            NSBezierPath(ovalIn:NSRect(x:x,y:8,width:24,height:24)).fill()
+            label(name,116,20,font,.white)
+        }
+    }
+}
+for (key,title) in ["running":"运行中","attention":"需处理","answer":"待回答","approve":"待批准","error":"异常"] {
+    try piece("count-"+key,108,40) {
+        label(title,54,20,chinese(34),rgb(key == "running" ? 0xffd338 : 0xff585e))
+    }
+}
+for c in "#×!" {
+    try piece("g"+String(c.unicodeScalars.first!.value),21,44) {
+        label(String(c),10.5,22,NSFont.monospacedSystemFont(ofSize:32,weight:.semibold),c == "!" ? rgb(0xff585e) : .white)
+    }
+}
+for (key,title) in ["more":"更多信息","flip":"翻转","syncAction":"同步","less":"任务详情"] {
+    try piece("action-"+key,132,130) {
+        let area=NSBezierPath(roundedRect:NSRect(x:3,y:3,width:126,height:124),xRadius:24,yRadius:24)
+        rgb(0x142633).setFill()
+        area.fill()
+        label(title,66,65,chinese(title.count==4 ? 28 : 33),rgb(0xd5edff))
+    }
+}
+for (key,title) in ["finished":"已完成","loading":"加载中","info":"详情","unsure":"待核实"] {
+    try piece(key,200,64) { label(title,111,32,chinese(46),key=="finished" ? rgb(0x43ed98) : soft) }
+}
+for key in ["on","off"] {
+    try piece("dot-"+key,14,14) {
+        rgb(key == "on" ? 0xffffff : 0x425365).setFill()
+        NSBezierPath(ovalIn:NSRect(x:2,y:2,width:10,height:10)).fill()
+    }
+}
+
+// Keep each usage window's percentage independent of the task status.
+for (tone,hex) in ["green":0x43ed98, "yellow":0xffd338, "red":0xff585e] {
+    for c in "0123456789%" {
+        try piece("quota-"+tone+"-g"+String(c.unicodeScalars.first!.value),21,44) {
+            label(String(c),10.5,22,NSFont.monospacedSystemFont(ofSize:32,weight:.semibold),rgb(hex))
+        }
+    }
+}

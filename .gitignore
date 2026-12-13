@@ -1,0 +1,17 @@
+.DS_Store
+node_modules/
+dist/
+*.zip
+.env*
+*.log*
+.agent-hub/
+.codex/
+state.json*
+state.lock/
+config.json
+session.json
+hooks.json
+*.jsonl
+*.pem
+*.key
+band-*.png

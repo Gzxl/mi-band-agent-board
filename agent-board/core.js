@@ -1,0 +1,240 @@
+// Agent 状态核心：把各家 hook 事件归一成会话状态，再按时间推导出每个 agent 的展示状态。
+// 看板的纯函数。外部 hub 可能仍使用旧版，读取时兼容其原始会话记录。
+//
+// 会话状态：idle 空闲 / running 运行 / waiting 等你 / done 刚完成 / error 出错或卡住
+// 只记录元信息（agent、会话 id、项目名、事件名、工具名、时间），不记录代码和对话内容。
+
+export const AGENTS = ['codex', 'antigravity']
+
+export const DEFAULTS = {
+  doneHoldSec: 600, // 「刚完成」保留多久再转空闲
+  staleSec: 900, // 没有新证据时标记未同步，不能据此认定发生异常
+  sessionTtlSec: 86400, // 多久没动静的会话直接丢弃
+}
+
+// 静默过期与已结束的会话按最新证据排序，避免旧会话盖住新的空闲状态。
+const PRIORITY = { waiting: 3, error: 2, running: 1, offline: 0, done: 0, idle: 0 }
+
+function basename(p) {
+  if (!p || typeof p !== 'string') return ''
+  const parts = p.replace(/\/+$/, '').split('/')
+  return parts[parts.length - 1] || ''
+}
+
+// 从各家 payload 里取出统一字段
+export function normalize(agent, payload) {
+  const p = payload || {}
+  if (agent === 'codex') {
+    return {
+      event: p.hook_event_name || p.hookEventName || '',
+      sid: p.session_id || p.sessionId || 'default',
+      project: basename(p.cwd),
+      tool: p.tool_name || (p.tool_input && p.tool_input.name) || '',
+      reason: p.terminationReason || p.termination_reason || '',
+      requestId: p.request_id || p.tool_use_id || '',
+      error: !!p.error,
+    }
+  }
+  // antigravity
+  const ws = Array.isArray(p.workspacePaths) && p.workspacePaths.length ? p.workspacePaths[0] : p.cwd
+  return {
+    event: p.hookEventName || p.hook_event_name || '',
+    sid: p.conversationId || 'default',
+    project: basename(ws),
+    tool: (p.toolCall && p.toolCall.name) || '',
+    reason: p.terminationReason || '',
+    error: p.error || '',
+  }
+}
+
+function startRunning(s, now) {
+  if (s.state !== 'running' && s.state !== 'waiting') s.turnStart = now
+  s.state = 'running'
+  s.since = s.turnStart || now
+}
+
+// 事件 → 会话状态迁移。返回新的 state 对象（会原地修改传入的 state）。
+export function applyEvent(state, agent, payload, now) {
+  state = state && typeof state === 'object' ? state : {}
+  state.version = 1
+  state.sessions = state.sessions || {}
+  const n = normalize(agent, payload)
+  if (!n.event) return state
+  const key = `${agent}:${n.sid}`
+  const s = state.sessions[key] || { agent, sid: n.sid, state: 'idle', since: now, turnStart: 0 }
+  if (n.project) s.project = n.project
+  s.lastEvent = n.event
+  s.lastTs = now
+
+  switch (n.event) {
+    case 'SessionStart':
+      if (!state.sessions[key]) {
+        s.state = 'idle'
+        s.since = now
+      }
+      break
+    case 'UserPromptSubmit': // codex
+    case 'PreInvocation': // antigravity
+    case 'PostInvocation':
+    case 'PreToolUse':
+    case 'PostToolUse':
+      startRunning(s, now)
+      s.tool = n.event === 'PostToolUse' ? '' : n.tool || s.tool || ''
+      break
+    case 'PermissionRequest': // codex：真正的等批准事件
+      if (s.state !== 'running' && s.state !== 'waiting') s.turnStart = now
+      if (s.state !== 'waiting' || s.requestId !== n.requestId) s.since = now
+      s.requestId = n.requestId
+      s.waitingFor = '待批准'
+      s.state = 'waiting'
+      s.tool = n.tool || ''
+      break
+    case 'Stop':
+      s.tool = ''
+      if (n.reason === 'ERROR' || n.error) {
+        s.state = 'error'
+        s.errorKind = 'error'
+      } else if (n.reason === 'USER_CANCELED') {
+        s.state = 'idle'
+      } else {
+        s.state = 'done'
+        s.doneCount = (s.doneCount || 0) + 1
+      }
+      s.since = now
+      break
+    default:
+      // 未知事件只刷新时间，不改状态
+      break
+  }
+  state.sessions[key] = s
+  state.updatedAt = now
+  return state
+}
+
+// 推导单个会话此刻的展示状态（考虑时间）
+export function effective(s, now, opts) {
+  const o = Object.assign({}, DEFAULTS, opts || {})
+  const quiet = now - (s.lastTs || 0)
+  if (quiet > o.staleSec && (s.state === 'running' || s.state === 'waiting' || s.state === 'error'))
+    return { state: 'offline', since: s.lastTs }
+  if (s.state === 'done' && now - s.since > o.doneHoldSec) return { state: 'idle', since: s.since }
+  return { state: s.state, since: s.since }
+}
+
+// 汇总：每个 agent 一行，取它所有会话里最需要关注的那个
+export function summarize(state, now, opts) {
+  const o = Object.assign({}, DEFAULTS, opts || {})
+  const sessions = (state && state.sessions) || {}
+  const rows = {}
+  for (const agent of AGENTS) rows[agent] = { agent, state: 'offline', since: 0, project: '', active: 0 }
+  for (const s of Object.values(sessions)) {
+    if (!s || !AGENTS.includes(s.agent) || !Object.prototype.hasOwnProperty.call(PRIORITY, s.state)) continue
+    if (now - (s.lastTs || 0) > o.sessionTtlSec) continue
+    const e = effective(s, now, o)
+    const row = rows[s.agent]
+    if (e.state === 'running' || e.state === 'waiting') row.active++
+    const better =
+      PRIORITY[e.state] > PRIORITY[row.state] ||
+      (PRIORITY[e.state] === PRIORITY[row.state] && (s.lastTs || 0) > (row._ts || 0))
+    if (better) {
+      Object.assign(row, {
+        state: e.state,
+        since: e.since || 0,
+        project: s.project || '',
+        tool: s.tool || '',
+        waitingFor: s.waitingFor || '',
+        _ts: s.lastTs || 0,
+      })
+    }
+  }
+  return AGENTS.map((a) => {
+    const r = rows[a]
+    delete r._ts
+    r.elapsed = r.since ? Math.max(0, now - r.since) : 0
+    return r
+  })
+}
+
+// 丢弃过期会话，防止 state.json 无限变大
+export function prune(state, now, opts) {
+  const o = Object.assign({}, DEFAULTS, opts || {})
+  for (const [k, s] of Object.entries((state && state.sessions) || {})) {
+    if (now - (s.lastTs || 0) > o.sessionTtlSec) delete state.sessions[k]
+  }
+  return state
+}
+
+export function fmtElapsed(sec) {
+  if (sec < 60) return `${sec}s`
+  if (sec < 3600) return `${Math.floor(sec / 60)}m`
+  return `${Math.floor(sec / 3600)}h${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}`
+}
+
+// Only retain lifecycle metadata. A tail may begin in the middle of a JSON line.
+// An individual failed tool call does not imply a failed turn.
+export function readTurn(raw, previous) {
+  let session = previous
+  let project = previous ? previous.project : ''
+  for (const line of raw.split('\n')) {
+    if (!line || line[0] !== '{') continue
+    let record
+    try { record = JSON.parse(line) } catch (e) { continue }
+    const p = record.payload
+    if (!p) continue
+    if (record.type === 'turn_context' || record.type === 'session_meta') {
+      project = basename(p.cwd) || project
+      continue
+    }
+    const stamp = Date.parse(record.timestamp)
+    if (!stamp || (previous && stamp <= previous.stamp)) continue
+    if (session && session.turnId && p.turn_id && p.turn_id !== session.turnId &&
+        p.type !== 'task_started' && (p.type === 'task_complete' || p.type === 'turn_aborted' ||
+        p.type === 'turn_failed') && p.started_at && p.started_at < session.turnStart) continue
+    let next = ''
+    let waitingFor = ''
+    if (record.type === 'event_msg') {
+      switch (p.type) {
+        case 'task_started':
+          next = 'running'
+          break
+        case 'item_completed':
+          if (p.item && ['CommandExecution', 'McpToolCall', 'AgentMessage', 'FileChange', 'Reasoning', 'FunctionCallOutput'].includes(p.item.type)) {
+            if (session && session.state === 'waiting' && !['CommandExecution','FileChange','FunctionCallOutput'].includes(p.item.type)) break
+            next = 'running'
+          }
+          break
+        case 'task_complete': next = p.error ? 'error' : 'done'; break
+        case 'turn_aborted': next = 'idle'; break
+        case 'turn_failed': next = 'error'; break
+        case 'request_user_input': next = 'waiting'; waitingFor = '待回答'; break
+        case 'exec_approval_request':
+        case 'apply_patch_approval_request': next = 'waiting'; waitingFor = '待批准'; break
+      }
+    } else if (record.type === 'response_item') {
+      if (p.type === 'function_call' && p.name === 'request_user_input') {
+        next = 'waiting'
+        waitingFor = '待回答'
+      } else if ((p.type === 'function_call_output' || p.type === 'custom_tool_call_output') &&
+                 (!session || session.state !== 'waiting' || !session.callId || p.call_id === session.callId)) {
+        next = 'running'
+      }
+    }
+    if (!next) continue
+    if (next === 'running' && session && ['done','idle','error'].includes(session.state) &&
+        p.type !== 'task_started' && session.turnId && p.turn_id === session.turnId) continue
+    const now = Math.floor(stamp / 1000)
+    const requestId = p.request_id || p.approval_id || p.call_id || p.id || ''
+    const continued = session && session.state === next && p.type !== 'task_started' &&
+      (next !== 'waiting' || (waitingFor === session.waitingFor && (!requestId || requestId === session.requestId)))
+    const started = p.type === 'task_started' || !session ? now : session.turnStart
+    session = {
+      agent: 'codex', state: next, project, stamp, lastTs: now, waitingFor,
+      turnStart: started || now, turnId: p.turn_id || (session && session.turnId) || '',
+      requestId: next === 'waiting' ? (requestId || (continued && session.requestId) || '') : '',
+      callId: next === 'waiting' ? p.call_id || '' : '',
+      since: continued ? session.since : next === 'running' ? started || now : now,
+      doneCount: ((session && session.doneCount) || 0) + (next === 'done' ? 1 : 0)
+    }
+  }
+  return session
+}

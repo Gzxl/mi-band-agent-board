@@ -1,0 +1,437 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import vm from 'node:vm'
+import {execFileSync} from 'node:child_process'
+import * as core from '../agent-board/core.js'
+
+const read = name => fs.readFileSync('agent-board/' + name,'utf8')
+// wristkit 0.5.0 maps both Mac SDK names to miband/server in buildFor.
+// Reject unknown SDK imports instead of silently dropping them.
+function compileServer(source) {
+  return source.replace(/import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g, (_,names,mod) => {
+    if (mod === 'wristkit/server') mod = 'miband/server'
+    assert.ok(['miband/server','./core.js'].includes(mod), 'Unsupported Mac import: '+mod)
+    return 'const {'+names+'} = modules['+JSON.stringify(mod)+']'
+  })
+}
+const server = compileServer(read('server.js'))
+assert.equal(compileServer("import { publish } from 'wristkit/server'"), compileServer("import { publish } from 'miband/server'"))
+assert.throws(()=>compileServer("import { publish } from 'unknown/server'"), /Unsupported Mac import/)
+const page = read('index.ux').split('<script>')[1].split('</script>')[0]
+  .replace(/^import .*$/gm,'').replace('export default', 'globalThis.app =')
+const live = process.argv.includes('--live')
+const replay = process.argv.includes('--replay')
+if (!live) fs.mkdirSync('dist/preview', { recursive: true })
+const archive = {}
+const handlers = {}
+let pending, finish
+let now = Math.floor(Date.now()/1000)
+class Clock extends Date {
+  constructor(...a) { super(...(a.length ? a : [now*1000])) }
+  static now() { return now*1000 }
+}
+const sid = '00000000-0000-0000-0000-000000000001'
+const file = '/mock/.codex/sessions/2026/12/12/rollout-' + sid + '.jsonl'
+let hub = {sessions:{}}
+let raw = ''
+let timer, board, direction
+const alerts = []
+const diagnostics = {}
+const cfg = {alert:'notify',quietStart:-1}
+const context = {
+  storage:{set:(k,v)=>{diagnostics[k]=v}}, home: live ? os.homedir() : '/mock',
+  readDir: live ? fs.readdirSync : dir => replay && dir.endsWith('/12/12') ?
+    Object.keys(archive).map(p=>p.split('/').pop()) : [file.slice(dir.length+1).split('/')[0]],
+  stat: live ? path => {const s=fs.statSync(path);return {mtime:s.mtimeMs,size:s.size}} :
+    path => ({mtime:now*1000, size:(archive[path] || raw).length}),
+  readFile: live ? (path, options) => {
+    if (!options) return fs.readFileSync(path,'utf8')
+    const size=fs.statSync(path).size
+    const data=Buffer.alloc(Math.min(size,options.tail))
+    const fd=fs.openSync(path,'r')
+    try { fs.readSync(fd,data,0,data.length,size-data.length) } finally { fs.closeSync(fd) }
+    return data.toString()
+  } : path => archive[path] || (path === file ? raw : JSON.stringify(hub)),
+  notifyBand: () => alerts.push('notify'), wakeBand: () => alerts.push('wake'),
+  on(name,fn){handlers[name]=fn}, onConfig(){}, getConfig:()=>cfg, setInterval:fn=>timer=fn,
+  publish:(name,b)=>{assert.equal(name,'board');board=b}
+}
+vm.runInNewContext(server,{Date:Clock, setInterval:context.setInterval,modules:{'miband/server':context,'./core.js':core}})
+assert.equal(diagnostics.syncHealth.step,'published')
+if (live) {
+  const app=makePage()
+  app.selectBandTile('codex')
+  inspectDetail(app,'codex')
+  console.log('Local files → server → simulated wristkit → detail', board.cards.map(c=>[c.agent,c.state,c.active]),'bytes',Buffer.byteLength(JSON.stringify(board)))
+  assert.ok(!JSON.stringify(board).includes(os.homedir()))
+  process.exit(0)
+}
+if (replay) {
+  const records=execFileSync('python3',['tools/codex-history.py'],{encoding:'utf8'}).trim().split('\n').map(s=>JSON.parse(s))
+  records.sort((a,b)=>Date.parse(a[0])-Date.parse(b[0]))
+  const totals={}, running=new Map()
+  let example
+  for (const [time,id,turn,kind] of records) {
+    totals[kind]=(totals[kind]||0)+1
+    if (kind==='task_started') running.set(id,turn)
+    if (['turn_aborted','turn_failed','task_complete'].includes(kind) && running.get(id)===turn) running.delete(id)
+    if (!example && running.size===3) example=[...running.entries()]
+  }
+  assert.ok(example,'No real three-way overlap found')
+  const events=records.filter(([,i,t])=>example.some(([a,b])=>i===a && t===b))
+  const track=[]
+  let app
+  for (const [time,id,turn,type] of events) {
+    now=Math.floor(Date.parse(time)/1000)
+    const path=file.replace(sid,sid.slice(0,-4)+String(id).padStart(4,'0'))
+    archive[path]=(archive[path]||'')+JSON.stringify({timestamp:time,type:'event_msg',payload:{type,turn_id:String(turn)}})+'\n'
+    handlers.refresh()
+    const card=board.cards[0]
+    track.push(card.active)
+    if (!app) app=makePage()
+    else app.onStore('board',board)
+    if (card.active===3) {
+      assert.ok(app.bandTiles[0].images.some(p=>p.src.includes('count-running')))
+      screenshot('history',app)
+      app.selectBandTile('codex')
+      const seen=new Set()
+      for (let i=0;i<3;i++) {
+        inspectDetail(app,'codex')
+        seen.add(app.selected.codex)
+        app.onSwipe('right')
+      }
+      assert.equal(seen.size,3)
+    }
+    if (app.finished) finish()
+  }
+  assert.deepEqual(track,[1,2,3,2,1,0])
+  assert.equal(app.page,0)
+  assert.deepEqual(alerts,[])
+  console.log(JSON.stringify({totals,begin:events[0][0],end:events[events.length-1][0],track,notifications:alerts.length,returnedToOverview:app.page===0}))
+  process.exit(0)
+}
+const states=()=>Array.from(board.cards,c=>c.state)
+assert.deepEqual(states(),['offline','offline'])
+function event(type, extra={}) {
+  now+=2
+  raw += JSON.stringify({timestamp:new Date(now*1000).toISOString(),type:'event_msg',payload:{type,...extra}})+'\n'
+  timer()
+}
+event('task_started')
+assert.deepEqual(states(),['running','offline'])
+event('exec_approval_request')
+assert.equal(states()[0],'waiting')
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+event('item_completed',{item:{type:'CommandExecution'}})
+assert.equal(states()[0],'running')
+event('task_complete')
+assert.equal(states()[0],'idle')
+assert.deepEqual(alerts,[])
+event('task_started')
+event('request_user_input')
+assert.equal(board.cards[0].cnLabel,'待回答')
+event('turn_aborted')
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+event('task_started')
+event('turn_failed')
+assert.equal(states()[0],'error')
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+event('task_started')
+hub=core.applyEvent(hub,'antigravity',{hookEventName:'PreInvocation'},now)
+now+=46
+timer()
+assert.deepEqual(states(),['running','running'])
+assert.deepEqual(alerts,[])
+hub=core.applyEvent(hub,'codex',{session_id:'other',hook_event_name:'PermissionRequest'},now)
+timer()
+assert.deepEqual(states(),['waiting','running'])
+assert.equal(board.cards[0].active,2)
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+now+=901
+timer()
+assert.deepEqual(states(),['offline','offline'])
+assert.deepEqual(alerts,[])
+event('task_complete')
+assert.equal(states()[0],'idle')
+function makePage() {
+  const ctx={Date:Clock,storage:{get(o){o.success(direction)},set(o){direction=o.value}},
+    call:(name,args)=>{pending=()=>handlers[name](args)},
+    vibrator:{vibrate(){}},setTimeout:(cb,ms)=>{if(ms===1500)finish=cb; return 1},clearTimeout(){},
+    device:{getInfo:o=>o.success({screenWidth:192,screenHeight:490})}}
+  vm.runInNewContext(page,ctx)
+  const app=Object.assign(ctx.app,ctx.app.private)
+  app.onInit()
+  app.onShow()
+  app.onStore('board',board)
+  return app
+}
+let app=makePage()
+assert.equal(app.pageH,541)
+function inspectDetail(app,agent) {
+  const direction=app.bandAngle
+  assert.ok(app.fragments[0].src.endsWith('/'+agent+'-'+direction+'.png'))
+  assert.ok(direction===90 ? app.prevTop<app.nextTop : app.prevTop>app.nextTop)
+  for (const piece of app.fragments) {
+    assert.ok(piece.x>=0 && piece.y>=0 && piece.x+piece.w<=212 && piece.y+piece.h<=app.bodyHeight)
+    const png=fs.readFileSync('agent-board'+piece.src)
+    assert.equal(png.readUInt32BE(16), piece.w)
+    assert.equal(png.readUInt32BE(20), piece.h)
+  }
+}
+if (process.argv.includes('--preview')) {
+  const sample = [
+    {agent:'codex',fullName:'Codex',state:'running',project:'self',active:1,dur:'12m',
+      quotas:[{name:'5H',used:32},{name:'7D',used:18}]},
+    {agent:'antigravity',fullName:'Antigravity',state:'idle',project:'demo-app',doneCount:8}
+  ]
+  app.onStore('board',{sentAt:now,cards:sample})
+  for (const item of sample) {
+    app.expandAgent(item.agent)
+    const parts=app.fragments.map(f=>({...f,y:f.y+app.bodyTop}))
+    for (const k of ['prev','next']) parts.push({src:app[k+'Src'],x:36,y:app[k+'Top'],w:140,h:68})
+    fs.writeFileSync('dist/preview/band-layout-'+item.agent+'.json',JSON.stringify(parts))
+  }
+  process.exit(0)
+}
+for(const angle of [90,270]) {
+  assert.equal(app.bandAngle,angle)
+  const names=Array.from(app.bandTiles,t=>t.key)
+  assert.deepEqual(names,angle===90?['codex','antigravity']:['antigravity','codex'])
+  if (angle===90) app.openFirstTile()
+  else app.openSecondTile()
+  inspectDetail(app,'codex')
+  app.nextAgent()
+  inspectDetail(app,'antigravity')
+  app.previousAgent()
+  inspectDetail(app,'codex')
+  app.previousAgent()
+  assert.equal(app.page,0)
+  app.selectBandTile('antigravity')
+  app.nextAgent()
+  assert.equal(app.page,0)
+  app.selectBandTile('codex')
+  for(const cnLabel of ['待批准','待回答','等你处理']) {
+    app.onStore('board',{sentAt:now,cards:[{agent:'codex',state:'waiting',cnLabel,active:2,
+      project:'很长的项目名称-long-project',tool:'long_tool_name',dur:'1h23',quotas:[{name:'5H',used:100},{name:'7D',used:100}]}]})
+    inspectDetail(app,'codex')
+    app.onSwipe('right')
+    inspectDetail(app,'codex')
+    app.onSwipe('left')
+  }
+  app.onStore('board',board)
+  app.openMenu()
+  app.doFlip()
+  inspectDetail(app,'codex')
+  app.doFlip()
+  app.collapse()
+  for(let minute=0;minute<1440;minute++) {
+    app.clock=[Math.floor(minute/60),minute%60].map(v=>String(v).padStart(2,'0')).join(':')
+    app.renderDigits()
+    const chars=Array.from(app.digits,d=>d.src.split('/').pop().split('-')[0].replace('colon',':'))
+    if (angle===270) chars.reverse()
+    assert.equal(chars.join(''),app.clock)
+  }
+  app.doFlip()
+  app=makePage()
+}
+now+=91
+app.tick()
+assert.ok(app.bandTiles.every(t=>t.src.includes('offline')))
+timer()
+app.onStore('board',board)
+assert.ok(app.bandTiles[0].src.includes('idle'))
+app.onConfig({orientation:'0'})
+assert.equal(app.bandLandscape,false)
+assert.equal(app.cards[0].accent,'#43ed98')
+console.log('OK: alerts, completion, cancellation, stale data, concurrent sessions, 2880 clock layouts, saved flip, details, heartbeat recovery')
+
+// Two requests may be new even when the top card stays red.
+hub={sessions:{}}
+function hook(i,type='UserPromptSubmit',request='') {
+  const id='test-'+i
+  core.applyEvent(hub,'codex',{session_id:id,hook_event_name:type,request_id:request,cwd:'/tmp/project-'+i},now)
+}
+now+=2
+for(let i=1;i<=3;i++) hook(i)
+timer()
+const testApp=makePage()
+testApp.onConfig({orientation:'90'})
+const send=()=>testApp.onStore('board',board)
+const tick=()=>{timer();send()}
+const list=()=>board.cards[0]
+assert.equal(list().active,3)
+function screenshot(name,app) {
+  const parts=[]
+  if (!app.page) {
+    app.digits.forEach((d,i)=>parts.push({...d,x:app.clockLeft,y:app.clockTop+i*30,w:54,h:30}))
+    app.bandTiles.forEach((t,i)=>t.images.forEach(f=>parts.push({...f,x:f.x+app.tilesLeft,y:f.y+app.tilesTop+i*212})))
+  } else {
+    app.fragments.forEach(f=>parts.push({...f,y:f.y+app.bodyTop}))
+    for (const k of ['prev','next']) parts.push({src:app[k+'Src'],x:36,y:app[k+'Top'],w:140,h:68})
+  }
+  for(const p of parts) {
+    assert.ok(fs.existsSync('agent-board'+p.src),p.src)
+    assert.ok(p.x>=0 && p.y>=0 && p.x+p.w<=212 && p.y+p.h<=541)
+  }
+  fs.writeFileSync('dist/preview/band-layout-'+name+'.json',JSON.stringify(parts))
+}
+testApp.clock='16:28'
+testApp.renderDigits()
+screenshot('multi',testApp)
+testApp.expandAgent('codex')
+for (const angle of [90,270]) {
+  assert.equal(testApp.bandAngle,angle)
+  const up=angle===90?'right':'left'
+  const down=angle===90?'left':'right'
+  testApp.onSwipe(down)
+  assert.equal(testApp.selected.codex,list().order[0])
+  testApp.onSwipe(up)
+  testApp.tapBody()
+  assert.equal(testApp.page,1)
+  assert.equal(testApp.selected.codex,list().order[1])
+  if (angle===90) screenshot('session',testApp)
+  now++
+  testApp.nextAgent()
+  assert.equal(testApp.page,2)
+  testApp.previousAgent()
+  assert.equal(testApp.selected.codex,list().order[1])
+  testApp.onSwipe(up)
+  testApp.onSwipe(up)
+  assert.equal(testApp.selected.codex,list().order[2])
+  now++
+  if(angle===90) testApp.tapFirstHalf()
+  else testApp.tapSecondHalf()
+  assert.equal(testApp.selected.codex,list().order[1])
+  testApp.onSwipe(down)
+  testApp.doFlip()
+}
+now+=2
+testApp.openMenu()
+testApp.selectBandTile('more')
+assert.equal(testApp.more,true)
+assert.equal(testApp.showPager,false)
+testApp.openMenu()
+testApp.selectBandTile('less')
+const pinned=testApp.selected.codex
+const stale=board
+hook(2,'PermissionRequest','p2')
+tick()
+assert.equal(list().attention,1)
+assert.equal(testApp.selected.codex,pinned)
+assert.ok(testApp.fragments.some(f=>f.src.includes('g33-')))
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+testApp.onStore('board',stale)
+assert.equal(testApp.rawCards[0].attention,1)
+testApp.tapBody()
+screenshot('attention',testApp)
+testApp.expandAgent('codex')
+assert.equal(testApp.selected.codex,list().order[0])
+assert.notEqual(testApp.selected.codex,pinned)
+now++
+hook(2,'PermissionRequest','p2')
+tick()
+handlers.refresh()
+assert.deepEqual(alerts,[])
+now++
+hook(3,'PermissionRequest','p3')
+tick()
+assert.equal(list().attention,2)
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+now++
+hook(1,'PermissionRequest','p1')
+hook(2,'PermissionRequest','p2b')
+tick()
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+cfg.alert='off'
+cfg.keepAwake=true
+now+=65
+hook(2,'PermissionRequest','p2c')
+tick()
+assert.deepEqual(alerts,[])
+cfg.keepAwake=false
+cfg.alert='wake'
+now++
+hook(2,'PermissionRequest','p2d')
+tick()
+assert.deepEqual(alerts.splice(0),['wake'])
+cfg.alert='notify'
+cfg.quietStart=new Clock().getHours()
+cfg.quietEnd=(cfg.quietStart+1)%24
+now++
+hook(2,'PermissionRequest','p2e')
+tick()
+assert.deepEqual(alerts,[])
+cfg.quietStart=-1
+now++
+for(let i=1;i<=22;i++) hook(i)
+tick()
+assert.deepEqual(alerts,[])
+assert.equal(list().active,22)
+assert.equal(list().tasks.length,5)
+testApp.tapBody()
+testApp.expandAgent('codex')
+for(let i=0;i<21;i++){
+  testApp.stepTask(1)
+  if(pending){const request=pending;pending=null;request();send()}
+  assert.equal(testApp.selected.codex,list().order[i+1])
+  assert.ok(!testApp.fragments[1].src.includes('loading'))
+}
+assert.equal(testApp.page,1)
+now+=91
+testApp.tick()
+assert.equal(testApp.rawCards[0].state,'offline')
+assert.equal(testApp.showPager,false)
+tick()
+assert.equal(testApp.rawCards[0].active,22)
+assert.deepEqual(alerts,[])
+console.log('OK: independent axes, red priority, stable selection, touch fallback, grouped requests, mute/quiet/wake, 22 tasks across 5 batches, recovery')
+
+// Match the band photo and Mac detail with the same board payload.
+for (const angle of [90,270]) {
+  const view=makePage()
+  view.onConfig({orientation:String(angle)})
+  if(view.bandAngle!==angle) view.doFlip()
+  const epoch=board.epoch+100
+  let rev=0
+  const quotas=[{name:'5H',used:95},{name:'7D',used:31}]
+  const base={agent:'codex',fullName:'Codex',project:'self',doneCount:16,quotas}
+  const session={no:1,state:'running',project:'self',dur:'2m'}
+  const running={...base,...session,active:1,order:[1],tasks:[session]}
+  const idle={...base,state:'idle',active:0,order:[],tasks:[],ended:[1],doneCount:17}
+  const push=card=>view.onStore('board',{epoch,revision:++rev,sentAt:now,cards:[card]})
+  const contains=key=>view.fragments.some(f=>f.src.endsWith('/'+key+'-'+angle+'.png'))
+  function verifySummary() {
+    inspectDetail(view,'codex')
+    for (const key of ['active','donecount','quota-red-g57','quota-green-g51','g72','g68'])
+      assert.ok(contains(key),key)
+  }
+  push(running)
+  view.expandAgent('codex')
+  verifySummary()
+  assert.ok(contains('timer'))
+  if(angle===90) screenshot('running-full',view)
+  view.selectBandTile('more')
+  assert.ok(contains('g35'))
+  view.selectBandTile('less')
+  push(idle)
+  assert.ok(contains('finished'))
+  finish()
+  assert.equal(view.page,0)
+  assert.ok(view.bandTiles.find(c=>c.key==='codex').src.includes('idle'))
+  view.expandAgent('codex')
+  verifySummary()
+  assert.ok(contains('idle')&&!contains('timer'))
+  if(angle===90) screenshot('idle-full',view)
+  const tasks=[1,2,3].map(no=>({...session,no}))
+  push({...running,order:[1,2,3],tasks,active:3})
+  view.stepTask(1)
+  verifySummary()
+  assert.ok(contains('g35')&&contains('dot-on')&&view.showPager)
+  if(angle===90) screenshot('multi-full',view)
+  push({...running,quotas:[]})
+  assert.ok(contains('donecount')&&!contains('quota-red-g57')&&!view.showPager)
+  push({...running,quotas:quotas.map(q=>({...q,used:100}))})
+  assert.equal(view.fragments.filter(p=>p.src.includes('quota-red-g37-')).length,2)
+}
+console.log('OK: band detail with and without quotas, both angles, 100% windows, pagination, completion → green')
