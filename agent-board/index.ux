@@ -87,7 +87,7 @@
         </div>
         <text class="vstatus" style="color: {{detail.accent}}">{{detail.status}}</text>
         <text if="{{detail.context}}" class="vproject">{{detail.context}}</text>
-        <text if="{{!vCompact && detail.tool}}" class="vproject">{{detail.tool}}</text>
+        <text if="{{detail.tool}}" class="vproject">{{detail.tool}}</text>
         <text class="vproject">{{detail.counts}}</text>
         <text if="{{detail.quota}}" class="vproject" style="color: {{detail.footColor}}">{{detail.quota}}</text>
         <text class="vback" @click="collapse">‹ 总览</text>
@@ -146,7 +146,7 @@ function part(key, width) {
 }
 
 function glyphs(text) {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789#×!-_.%+<>/()?~: …理财手环项目看板工作空间桌面文件夹个人开发测试代码学习助手工具服务应用前后端数据自动化脚本设计新建管理系统智能本地模型网站小程序移动客户端笔记旅行照片'
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789#×!-_.%+<>/()?~: …理财手环项目看板工作空间桌面文件夹个人开发测试代码学习助手工具服务应用前后端数据自动化脚本设计新建管理系统智能本地模型网站小程序移动客户端笔记旅行照片优化横屏详情布局显示推送通知修复版本发布更新任务切换'
   return String(text).replace(/[\ud800-\udbff][\udc00-\udfff]/g, '?').split('').map((ch) => {
     const code = alphabet.indexOf(ch) < 0 ? 63 : ch.charCodeAt(0)
     return part('g' + code, code === 32 ? 12 : code > 127 && code !== 215 ? 34 : 21)
@@ -179,9 +179,20 @@ function usageLine(quotas) {
   return row
 }
 
+// Horizontal mode has a fixed glyph atlas. Avoid pages of '?' for a
+// title that needs a font unavailable on the band. Notifications use text.
+function titleGlyphs(title) {
+  if (!title) return []
+  const parts = glyphs(title)
+  const end = parts.findIndex(p => p.key === 'g63')
+  if (end < 0) return parts
+  return end ? parts.slice(0, end).concat(glyphs('…')) : []
+}
+
 function detailLines(d, more, width) {
   if (d.state === 'offline') return [[part('sync', 238)], [part('back', 136)]]
   const project = d.project ? glyphs(shortProj(d.project)) : []
+  const title = titleGlyphs(d.title)
   const number = d.no ? glyphs('#' + pad2(d.no)) : []
   const duration = d.dur ? [part('timer', 40)].concat(glyphs(d.dur)) : []
   const gap = glyphs('  ')
@@ -190,6 +201,11 @@ function detailLines(d, more, width) {
     return [project.length ? project : [part('project', 68)], number.concat(gap, duration)]
   }
   if (more) {
+    if (title.length) {
+      const id = number.length ? number.concat(gap) : []
+      const last = tool.length ? tool.concat(gap, duration) : duration
+      return [id.concat(project), title, last.length ? last : [part('back', 136)]]
+    }
     const extra = [project.length ? project : [part('empty', 136)]]
     if (number.length || duration.length) extra.push(number.concat(gap, duration))
     extra.push(tool.length ? tool : [part('blank', 136)])
@@ -199,7 +215,9 @@ function detailLines(d, more, width) {
   const prefix = multi && number.length ? number.concat(gap) : []
   const suffix = duration.length ? gap.concat(duration) : []
   const limit = width - (d.attentionElsewhere ? 32 : 0) - lineWidth(prefix) - lineWidth(suffix)
-  let context = prefix.concat(project.length && limit >= 34 ? fit(project, limit) : [], suffix)
+  const named = project.length && title.length ? project.concat(glyphs(' '), title) : project.length ? project : title
+  const headline = lineWidth(named) <= limit || !project.length ? named : project
+  let context = prefix.concat(headline.length && limit >= 34 ? fit(headline, limit) : [], suffix)
   if (!context.length) context = tool.length ? tool : [part('empty', 136)]
   const space = multi && d.total >= 10 ? '' : ' '
   const counts = [part('active', 68)].concat(glyphs(space + (d.active || 0)), gap,
@@ -229,7 +247,9 @@ function tileFor(c, angle) {
   const src = '/assets/status/' + c.agent + '-' + (c.state === 'done' ? 'idle' : c.state) + '-' + angle + '.png'
   const images = []
   const tile = { key: c.agent, images, src }
-  if (!c.active || (c.active === 1 && !c.partial)) {
+  const label = stateKey(c)
+  const explicit = label === 'approve' || label === 'answer'
+  if (!c.active || (c.active === 1 && !c.partial && !explicit)) {
     images.push({ key: 'tile', src, x: 0, y: 0, w: 120, h: 200 })
     return tile
   }
@@ -247,7 +267,10 @@ function tileFor(c, angle) {
       x += 21
     })
   }
-  const label = stateKey(c)
+  if (explicit && c.active === 1 && !c.partial) {
+    fragment(images, angle, 200, 120, 'count-' + label, 35, 49, 130, 48)
+    return tile
+  }
   if (red) counter(red > 1 || label === 'waiting' ? 'attention' : label, red, running ? 39 : 56)
   if (running) counter('running', running, red ? 75 : 56)
   return tile
@@ -497,7 +520,7 @@ export default {
     this.detail = {
       name: d.fullName, status: d.cnLabel,
       context: portraitContext(d, shortProj(d.project)),
-      tool: d.tool || '',
+      tool: d.title || d.tool || '',
       counts: d.state === 'offline' ? '等待同步' : '进行 ' + (d.active || 0) + ' · 完成 ' + (d.doneCount || 0),
       quota: (d.quotas || []).map((q) => q.name + ' ' + q.used + '%').join(' · '),
       footColor: quotaColor(d.quotaPct), bg: theme.bg, border: theme.border, accent: theme.accent
@@ -520,7 +543,7 @@ export default {
     const detail = task || { no, state: 'loading' }
     return {
       agent, no, state: detail.state, cnLabel: detail.cnLabel, dur: detail.dur,
-      project: detail.project, tool: detail.tool, quotas: card.quotas,
+      project: detail.project, title: detail.title, tool: detail.tool, quotas: card.quotas,
       doneCount: card.doneCount, active: card.active, index, total: order.length,
       attentionElsewhere: card.attention > (detail.state === 'error' || detail.state === 'waiting' ? 1 : 0)
     }
@@ -649,7 +672,7 @@ export default {
     const next = ((idx % 3) + 3) % 3
     if (next === this.page) return
     this.clearFinish()
-    this.pendingPage = '' 
+    this.pendingPage = ''
     this.more = false
     this.page = next
     buzz()

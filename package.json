@@ -1,11 +1,11 @@
 {
   "name": "mi-band-agent-board",
   "private": true,
-  "version": "0.0.2",
+  "version": "0.0.3",
   "type": "module",
   "engines": { "node": ">=22" },
   "scripts": {
-    "test": "node tools/check-board.mjs && node tools/check-hub.mjs",
+    "test": "node tools/check-board.mjs && node tools/check-hub.mjs && python3 tools/check-labels.py",
     "test:live": "node tools/check-board.mjs --live",
     "test:replay": "node tools/check-board.mjs --replay",
     "package": "python3 tools/package.py"

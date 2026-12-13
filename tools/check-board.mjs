@@ -37,6 +37,8 @@ let hub = {sessions:{}}
 let raw = ''
 let timer, board, direction
 const alerts = []
+const messages = []
+const labels = {}
 const diagnostics = {}
 const cfg = {alert:'notify',quietStart:-1}
 const context = {
@@ -52,8 +54,8 @@ const context = {
     const fd=fs.openSync(path,'r')
     try { fs.readSync(fd,data,0,data.length,size-data.length) } finally { fs.closeSync(fd) }
     return data.toString()
-  } : path => archive[path] || (path === file ? raw : JSON.stringify(hub)),
-  notifyBand: () => alerts.push('notify'), wakeBand: () => alerts.push('wake'),
+  } : path => path.endsWith('/board-labels.json') ? JSON.stringify(labels) : archive[path] || (path === file ? raw : JSON.stringify(hub)),
+  notifyBand: (title,body) => {messages.push([title,body]);alerts.push('notify')}, wakeBand: () => alerts.push('wake'),
   on(name,fn){handlers[name]=fn}, onConfig(){}, getConfig:()=>cfg, setInterval:fn=>timer=fn,
   publish:(name,b)=>{assert.equal(name,'board');board=b}
 }
@@ -65,6 +67,7 @@ if (live) {
   inspectDetail(app,'codex')
   console.log('Local files → server → simulated wristkit → detail', board.cards.map(c=>[c.agent,c.state,c.active]),'bytes',Buffer.byteLength(JSON.stringify(board)))
   assert.ok(!JSON.stringify(board).includes(os.homedir()))
+  console.log('Active task names present',board.cards.map(c=>[c.agent,!!c.project,!!c.title]))
   process.exit(0)
 }
 if (replay) {
@@ -395,8 +398,8 @@ for (const angle of [90,270]) {
   const epoch=board.epoch+100
   let rev=0
   const quotas=[{name:'5H',used:95},{name:'7D',used:31}]
-  const base={agent:'codex',fullName:'Codex',project:'self',doneCount:16,quotas}
-  const session={no:1,state:'running',project:'self',dur:'2m'}
+  const base={agent:'codex',fullName:'Codex',project:'手环',doneCount:16,quotas}
+  const session={no:1,state:'running',project:'手环',title:'Agent 看板',dur:'2m'}
   const running={...base,...session,active:1,order:[1],tasks:[session]}
   const idle={...base,state:'idle',active:0,order:[],tasks:[],ended:[1],doneCount:17}
   const push=card=>view.onStore('board',{epoch,revision:++rev,sentAt:now,cards:[card]})
@@ -410,6 +413,7 @@ for (const angle of [90,270]) {
   view.expandAgent('codex')
   verifySummary()
   assert.ok(contains('timer'))
+  assert.ok(contains('g65')&&contains('g25163'))
   if(angle===90) screenshot('running-full',view)
   view.selectBandTile('more')
   assert.ok(contains('g35'))
@@ -435,3 +439,101 @@ for (const angle of [90,270]) {
   assert.equal(view.fragments.filter(p=>p.src.includes('quota-red-g37-')).length,2)
 }
 console.log('OK: band detail with and without quotas, both angles, 100% windows, pagination, completion → green')
+
+// 0.0.3 — simulate elapsed time, not real notifications.
+hub={sessions:{}}
+cfg.alert='notify'
+cfg.keepAwake=false
+cfg.quietStart=-1
+alerts.length=0
+messages.length=0
+const id='codex:'+sid
+labels[id]={project:'手环',title:'手环 · Agent 看板',repo:'agent-board'}
+raw+=JSON.stringify({type:'session_meta',payload:{cwd:'/private/mock/self'}})+'\n'
+event('task_started',{turn_id:'A'})
+event('exec_approval_request',{request_id:'approve1'})
+assert.equal(list().project,'手环')
+assert.equal(list().title,'Agent 看板')
+assert.deepEqual(messages.pop(),['Codex 待批准','手环 · Agent 看板'])
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+const preview=makePage()
+if (preview.bandAngle!==90) preview.doFlip()
+assert.ok(preview.firstImages.some(f=>f.src.includes('count-approve')))
+preview.clock='10:24'
+preview.renderDigits()
+screenshot('approve003',preview)
+preview.expandAgent('codex')
+inspectDetail(preview,'codex')
+preview.selectBandTile('more')
+assert.ok(preview.fragments.some(f=>f.src.includes('g65-')))
+assert.ok(!preview.fragments.some(f=>f.src.includes('g63-')))
+function poll(seconds) {
+  while(seconds>0) {
+    const step=Math.min(10,seconds)
+    now+=step
+    seconds-=step
+    timer()
+  }
+}
+poll(299)
+assert.deepEqual(alerts,[])
+handlers.refresh()
+poll(1)
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+assert.deepEqual(messages.pop(),['Codex 仍待批准 · 5分钟','手环 · Agent 看板'])
+poll(310)
+assert.deepEqual(alerts,[])
+cfg.remindMin=1
+event('request_user_input',{request_id:'answer1'})
+assert.equal(list().cnLabel,'待回答')
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+poll(35)
+event('task_complete')
+poll(60)
+assert.deepEqual(alerts,[])
+event('task_started',{turn_id:'B'})
+event('turn_failed')
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+poll(65)
+assert.deepEqual(alerts,[])
+event('task_started',{turn_id:'C'})
+event('request_user_input',{request_id:'answer2'})
+alerts.length=0
+cfg.quietStart=new Clock().getHours()
+cfg.quietEnd=(cfg.quietStart+2)%24
+poll(65)
+cfg.quietStart=-1
+poll(60)
+assert.deepEqual(alerts,[])
+cfg.remindMin=0
+event('request_user_input',{request_id:'answer3'})
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+poll(310)
+assert.deepEqual(alerts,[])
+cfg.remindMin=1
+cfg.alert='wake'
+event('request_user_input',{request_id:'answer4'})
+poll(65)
+assert.deepEqual(alerts.splice(0),['wake','wake'])
+event('request_user_input',{request_id:'answer5'})
+now+=100
+timer()
+poll(70)
+assert.deepEqual(alerts.splice(0),['wake'])
+cfg.showTitles=false
+cfg.projectAliases='self=自定义;web=网站'
+handlers.refresh()
+assert.equal(list().project,'自定义')
+assert.equal(list().title,'')
+assert.ok(!JSON.stringify(board).includes('Agent 看板'))
+cfg.projectAliases=''
+cfg.showTitles=true
+labels[id]={repo:'fallback',title:'/private/mock/private-task'}
+handlers.refresh()
+assert.equal(list().project,'fallback')
+assert.equal(list().title,'')
+delete labels[id]
+handlers.refresh()
+assert.equal(list().project,'self')
+assert.ok(!JSON.stringify(board).includes('/private/mock'))
+console.log('OK: label priority, privacy, explicit reasons, cancellation, one reminder, quiet hours and no backlog')

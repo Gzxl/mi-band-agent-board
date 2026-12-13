@@ -9,7 +9,7 @@ npm test
 npm run package
 ```
 
-默认测试模拟 wristkit 接口，覆盖多会话、切页、状态优先级、手动刷新、重复请求、静默完成、超时、两种横屏方向及跨批翻页。Hook 测试使用临时目录。测试不会向真实手环发通知。
+默认测试还会以临时 SQLite 数据库验证名称优先级、重命名、隐私过滤和版本兼容。默认测试模拟 wristkit 接口，覆盖多会话、切页、状态优先级、手动刷新、重复请求、静默完成、超时、两种横屏方向及跨批翻页。Hook 测试使用临时目录。测试不会向真实手环发通知。
 
 以下两项会读取本机数据，按需运行。
 
@@ -27,14 +27,14 @@ npm run test:replay
 ```sh
 swift tools/band-assets.swift
 node tools/check-board.mjs
-swift tools/detail-preview.swift running-full idle-full multi-full attention
+swift tools/detail-preview.swift running-full idle-full multi-full attention approve003
 ```
 
 横屏预览读取测试生成的布局文件，输出到根目录。更新文档示意图时使用模拟数据。请勿发布真实任务截图或本机会话文件。
 
 ## 发布
 
-`npm run package` 从应用清单读取版本，只收录四个应用文件与三组 PNG，在 `dist/` 输出 wristkit 可加载的目录压缩包和 SHA-256 校验值。可选 Hook 和开发工具在 GitHub 完整源码中。解压后的顶层目录为 `agent-board/`。
+`npm run package` 从应用清单读取版本，只收录四个应用文件与三组 PNG，在 `dist/` 输出 wristkit 可加载的目录压缩包和 SHA-256 校验值。另生成只含名称助手及文档的工具包。可选 Hook 和开发工具在 GitHub 完整源码中。解压后的顶层目录为 `agent-board/`。
 
 ## 真机复核
 

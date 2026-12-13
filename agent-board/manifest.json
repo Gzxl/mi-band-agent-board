@@ -1,6 +1,6 @@
 {
   "name": "agent-board",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "title": "Agent 看板",
   "order": -1,
   "permissions": {
@@ -34,6 +34,27 @@
         { "value": "off", "label": "不提醒" }
       ],
       "default": "notify"
+    },
+    {
+      "key": "remindMin",
+      "type": "number",
+      "title": "等待多久后再提醒一次（分钟）",
+      "description": "仅待批准或待回答时再提醒一次。可填 1～14，填 0 关闭。遵守免打扰设置。",
+      "default": 5
+    },
+    {
+      "key": "projectAliases",
+      "type": "text",
+      "title": "项目简称",
+      "description": "按目录名或工作台项目名设置，例如 demo=演示;web=网站。用英文分号分隔。",
+      "default": ""
+    },
+    {
+      "key": "showTitles",
+      "type": "bool",
+      "title": "显示会话标题",
+      "description": "在手环和通知中显示会话名称。标题可能包含私人信息，关闭后只显示项目。",
+      "default": true
     },
     {
       "key": "keepAwake",

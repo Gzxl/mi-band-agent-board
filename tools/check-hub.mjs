@@ -14,13 +14,16 @@ try {
       : [['PreInvocation','running'],['Stop','error'],['PreInvocation','running'],['Stop','done']]
     for (const [hookEventName, expected] of sequence) {
       const event = {hookEventName,session_id:'example',conversationId:'example',cwd:'/mock/demo',
-        prompt:'DO_NOT_SAVE',terminationReason:expected==='error'?'ERROR':''}
+        projectName:'Project',conversationTitle:'Task',prompt:'DO_NOT_SAVE',terminationReason:expected==='error'?'ERROR':''}
       const result = execFileSync('/bin/sh',['-c',cmd],{env:{...process.env,AGENT_HUB_DIR:dir},
         input:JSON.stringify(event),encoding:'utf8'})
       assert.equal(result,agent==='codex'?'':'{}')
       const raw=fs.readFileSync(path.join(dir,'state.json'),'utf8')
       assert.ok(!raw.includes('DO_NOT_SAVE') && !raw.includes('/mock/'))
-      assert.equal(JSON.parse(raw).sessions[id].state,expected)
+      const item = JSON.parse(raw).sessions[id]
+      assert.equal(item.state,expected)
+      assert.equal(item.title,'Task')
+      assert.equal(item.projectName,'Project')
     }
   }
   assert.deepEqual(fs.readdirSync(dir),['state.json'])

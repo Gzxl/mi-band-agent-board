@@ -15,3 +15,5 @@ hooks.json
 *.pem
 *.key
 band-*.png
+board-labels.json
+__pycache__/

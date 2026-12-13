@@ -12,7 +12,7 @@ import {
   notifyBand,
   wakeBand
 } from 'miband/server'
-import { DEFAULTS, summarize, fmtElapsed, readTurn } from './core.js'
+import { DEFAULTS, summarize, fmtElapsed, readTurn, safeLabel } from './core.js'
 
 const STATE_FILE = home + '/.agent-hub/state.json'
 const CODEX_DIR = home + '/.codex/sessions'
@@ -35,6 +35,9 @@ const focus = {}
 const lastRequests = {}
 let openRequests = {}
 let lastCheck = 0
+let reminders = {}
+let names = {}
+let labelsStamp = ''
 let incomplete = false
 let scanFailed = false
 let revision = 0
@@ -164,6 +167,49 @@ function discover(now) {
   lastScan = now
 }
 
+// A local exporter writes display names only. It never grants wristkit
+// access to the Codex database. New names apply without restarting the app.
+function loadNames(force) {
+  const file = home + '/.agent-hub/board-labels.json'
+  try {
+    const meta = stat(file)
+    const stamp = meta.mtime + '/' + meta.size
+    if (!force && stamp === labelsStamp) return
+    names = JSON.parse(readFile(file)) || {}
+    labelsStamp = stamp
+  } catch (e) {
+    names = {}
+    labelsStamp = ''
+  }
+}
+
+function decorate(sessions, cache) {
+  const cfg = getConfig() || {}
+  const aliases = Object.create(null)
+  for (const pair of String(cfg.projectAliases || '').split(/[;；\n]/)) {
+    const i = pair.indexOf('=')
+    const name = safeLabel(pair.slice(i + 1), 32)
+    if (i > 0 && name) aliases[pair.slice(0, i).trim()] = name
+  }
+  for (const id of Object.keys(sessions)) {
+    const s = sessions[id]
+    if (!s || typeof s !== 'object') continue
+    const local = names[id] || {}
+    const turn = cache[id] && cache[id].turn || {}
+    const folder = safeLabel(short(s.project || turn.project), 32)
+    const label = safeLabel(local.project || s.projectName || turn.projectName, 32)
+    const repo = safeLabel(local.repo || s.repo || turn.repo, 32)
+    const project = aliases[label] || aliases[folder] || aliases[repo] || label || repo || folder
+    let title = cfg.showTitles === false ? '' : safeLabel(local.title || s.title || turn.title)
+    for (const prefix of [project, label, repo, folder]) {
+      if (!prefix) continue
+      if (title === prefix) title = ''
+      if (title.indexOf(prefix + ' · ') === 0) title = title.slice(prefix.length + 3)
+    }
+    sessions[id] = Object.assign({}, s, {project, title})
+  }
+}
+
 function readSessions(now, force) {
   let sessions = {}
   try {
@@ -204,6 +250,8 @@ function readSessions(now, force) {
       }
     } catch (e) { incomplete = true }
   }
+  loadNames(force)
+  decorate(sessions, cache)
   turns = cache
   return sessions
 }
@@ -221,7 +269,7 @@ function taskView(task, now) {
     no: task.no, state: s.state,
     cnLabel: s.state === 'waiting' ? s.waitingFor || (s.lastEvent === 'PermissionRequest' ? '待批准' : LABEL.waiting) : LABEL[s.state],
     dur: elapsed < 60 ? '<1m' : fmtElapsed(elapsed),
-    project: short(s.project), tool: short(s.tool)
+    project: s.project || '', title: s.title || '', tool: safeLabel(short(s.tool), 32)
   }
 }
 
@@ -270,7 +318,8 @@ function buildCards(sessions, now, requests) {
     const top = tasks.length ? taskView(tasks[0], now) : {}
     return {
       agent, fullName: NAMES[agent], state, cnLabel: top.cnLabel || LABEL[state],
-      dur: top.dur || '', project: top.project || (live ? short(row.project) : ''), tool: top.tool || '',
+      dur: top.dur || '', project: top.project || (live ? row.project : ''), tool: top.tool || '',
+      title: tasks.length ? top.title : (live ? row.title || '' : ''),
       active: tasks.length, attention, partial, doneCount, ended,
       order: tasks.map(t => t.no),
       tasks: tasks.slice(start, start + pageSize).map(t => taskView(t, now)),
@@ -284,29 +333,50 @@ function checkAlerts(cards, requests, now) {
   const mode = cfg.alert || 'notify'
   const enabled = mode !== 'off' && !inQuietHours(cfg)
   const fresh = []
+  const repeat = []
+  const minutes = Math.floor(Number(cfg.remindMin == null ? 5 : cfg.remindMin))
+  const delay = minutes > 0 && minutes <= 14 ? minutes * 60 : 0
+  const continuous = lastCheck && now >= lastCheck && now - lastCheck < 90
+  const next = {}
   openRequests = {}
-  // A startup or a long pause establishes a baseline, not a new request.
+  // A reminder is armed only for a new waiting request. Expire the timer
+  // on resolution, restart, mute or a long pause. Never catch up old alerts.
   for (const key of Object.keys(requests)) {
     const req = requests[key]
     openRequests[req.origin] = key
-    if (lastCheck && now - lastCheck < 90 && !lastRequests[key] && now - req.at <= 15) fresh.push(req)
+    const isNew = continuous && !lastRequests[key] && now >= req.at && now - req.at <= 15
+    if (enabled && isNew) fresh.push(req)
+    if (enabled && delay && continuous && req.view.state === 'waiting') {
+      const since = isNew ? now : reminders[key]
+      if (since && now - since >= delay) repeat.push(req)
+      else if (since) next[key] = since
+    }
     lastRequests[key] = now
   }
+  reminders = next
   for (const key of Object.keys(lastRequests)) {
     if (now - lastRequests[key] > DEFAULTS.sessionTtlSec) delete lastRequests[key]
   }
   lastCheck = now
   if (!enabled) return
-  if (fresh.length) {
-    const first = fresh[0]
+  const batch = fresh.concat(repeat)
+  if (batch.length) {
+    const first = batch[0]
     const n = first.view
-    const counts = cards.map(c => {
-      const count = fresh.filter(r => r.agent === c.agent).length
-      return count ? c.fullName + ' ×' + count : ''
-    }).filter(Boolean)
     if (mode === 'notify') {
-      if (fresh.length === 1) safeNotify(NAMES[first.agent] + ' ' + n.cnLabel, '#' + n.no + ' ' + (n.project || n.cnLabel))
-      else safeNotify('有 ' + fresh.length + ' 项需要处理', counts.join(' · '))
+      if (batch.length === 1) {
+        const reason = repeat.length ? '仍' + n.cnLabel + ' · ' + minutes + '分钟' : n.cnLabel
+        const count = cards.find(c => c.agent === first.agent).active
+        const summary = [n.project, n.title].filter(Boolean).join(' · ')
+        const prefix = count > 1 || !summary ? '#' + (n.no < 10 ? '0' : '') + n.no + ' ' : ''
+        safeNotify(NAMES[first.agent] + ' ' + reason, (prefix + summary).trim())
+      } else {
+        const labels = batch.slice(0, 3).map(r => {
+          const t = r.view
+          return [NAMES[r.agent], t.project, '#' + t.no, t.cnLabel].filter(Boolean).join(' ')
+        })
+        safeNotify(batch.length + ' 项' + (fresh.length ? '需要处理' : '仍在等待'), labels.join(' · '))
+      }
     }
     safeWake()
     lastWakeAt = now

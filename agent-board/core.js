@@ -2,7 +2,7 @@
 // 看板的纯函数。外部 hub 可能仍使用旧版，读取时兼容其原始会话记录。
 //
 // 会话状态：idle 空闲 / running 运行 / waiting 等你 / done 刚完成 / error 出错或卡住
-// 只记录元信息（agent、会话 id、项目名、事件名、工具名、时间），不记录代码和对话内容。
+// 只记录元信息（agent、会话 id、项目名、会话名、事件名、工具名、时间），不记录代码和对话内容。
 
 export const AGENTS = ['codex', 'antigravity']
 
@@ -17,8 +17,16 @@ const PRIORITY = { waiting: 3, error: 2, running: 1, offline: 0, done: 0, idle: 
 
 function basename(p) {
   if (!p || typeof p !== 'string') return ''
-  const parts = p.replace(/\/+$/, '').split('/')
+  const parts = p.replace(/\\/g, '/').replace(/\/+$/, '').split('/')
   return parts[parts.length - 1] || ''
+}
+
+// Only explicitly named metadata is eligible. Never infer names from prompts.
+export function safeLabel(value, max = 48) {
+  if (typeof value !== 'string') return ''
+  const clean = value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (/[/\\@]|(?:sk-|ghp_|github_pat_|Bearer\s+)\S{8,}|[0-9a-f]{24,}/i.test(clean)) return ''
+  return Array.from(clean).slice(0, max).join('')
 }
 
 // 从各家 payload 里取出统一字段
@@ -43,12 +51,15 @@ export function normalize(agent, payload) {
     project: basename(ws),
     tool: (p.toolCall && p.toolCall.name) || '',
     reason: p.terminationReason || '',
+    requestId: p.requestId || p.request_id || p.toolUseId || '',
     error: p.error || '',
   }
 }
 
 function startRunning(s, now) {
   if (s.state !== 'running' && s.state !== 'waiting') s.turnStart = now
+  s.waitingFor = ''
+  s.requestId = ''
   s.state = 'running'
   s.since = s.turnStart || now
 }
@@ -63,6 +74,10 @@ export function applyEvent(state, agent, payload, now) {
   const key = `${agent}:${n.sid}`
   const s = state.sessions[key] || { agent, sid: n.sid, state: 'idle', since: now, turnStart: 0 }
   if (n.project) s.project = n.project
+  const label = safeLabel(payload.projectName || payload.project_name, 32)
+  const title = safeLabel(payload.thread_name || payload.session_title || payload.conversationTitle || payload.sessionTitle)
+  if (label) s.projectName = label
+  if (title) s.title = title
   s.lastEvent = n.event
   s.lastTs = now
 
@@ -81,15 +96,20 @@ export function applyEvent(state, agent, payload, now) {
       startRunning(s, now)
       s.tool = n.event === 'PostToolUse' ? '' : n.tool || s.tool || ''
       break
-    case 'PermissionRequest': // codex：真正的等批准事件
+    case 'RequestUserInput':
+    case 'PermissionRequest': {
+      const waitingFor = n.event === 'RequestUserInput' ? '待回答' : '待批准'
       if (s.state !== 'running' && s.state !== 'waiting') s.turnStart = now
-      if (s.state !== 'waiting' || s.requestId !== n.requestId) s.since = now
+      if (s.state !== 'waiting' || s.waitingFor !== waitingFor || s.requestId !== n.requestId) s.since = now
       s.requestId = n.requestId
-      s.waitingFor = '待批准'
+      s.waitingFor = waitingFor
       s.state = 'waiting'
       s.tool = n.tool || ''
       break
+    }
     case 'Stop':
+      s.waitingFor = ''
+      s.requestId = ''
       s.tool = ''
       if (n.reason === 'ERROR' || n.error) {
         s.state = 'error'
@@ -141,6 +161,7 @@ export function summarize(state, now, opts) {
         state: e.state,
         since: e.since || 0,
         project: s.project || '',
+        title: s.title || '',
         tool: s.tool || '',
         waitingFor: s.waitingFor || '',
         _ts: s.lastTs || 0,
@@ -175,6 +196,9 @@ export function fmtElapsed(sec) {
 export function readTurn(raw, previous) {
   let session = previous
   let project = previous ? previous.project : ''
+  let repo = previous ? previous.repo : ''
+  let title = previous ? previous.title : ''
+  let projectName = previous ? previous.projectName : ''
   for (const line of raw.split('\n')) {
     if (!line || line[0] !== '{') continue
     let record
@@ -183,6 +207,14 @@ export function readTurn(raw, previous) {
     if (!p) continue
     if (record.type === 'turn_context' || record.type === 'session_meta') {
       project = basename(p.cwd) || project
+      projectName = safeLabel(p.project_name || p.projectName, 32) || projectName
+      const remote = p.git && (p.git.repository_url || p.git.origin_url)
+      if (remote) repo = safeLabel(basename(remote).replace(/\.git$/, ''), 32)
+      title = safeLabel(p.thread_name || p.session_title) || title
+      continue
+    }
+    if (record.type === 'event_msg' && p.type === 'thread_name_updated') {
+      title = safeLabel(p.thread_name)
       continue
     }
     const stamp = Date.parse(record.timestamp)
@@ -228,7 +260,7 @@ export function readTurn(raw, previous) {
       (next !== 'waiting' || (waitingFor === session.waitingFor && (!requestId || requestId === session.requestId)))
     const started = p.type === 'task_started' || !session ? now : session.turnStart
     session = {
-      agent: 'codex', state: next, project, stamp, lastTs: now, waitingFor,
+      agent: 'codex', state: next, project, projectName, repo, title, stamp, lastTs: now, waitingFor,
       turnStart: started || now, turnId: p.turn_id || (session && session.turnId) || '',
       requestId: next === 'waiting' ? (requestId || (continued && session.requestId) || '') : '',
       callId: next === 'waiting' ? p.call_id || '' : '',
@@ -236,5 +268,5 @@ export function readTurn(raw, previous) {
       doneCount: ((session && session.doneCount) || 0) + (next === 'done' ? 1 : 0)
     }
   }
-  return session
+  return session && Object.assign({}, session, {project, projectName, repo, title})
 }

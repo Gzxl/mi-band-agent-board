@@ -124,7 +124,7 @@ try piece("timer",40,44) {
     soft.setStroke()
     path.stroke()
 }
-let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.%+<>/()?~: …理财手环项目看板工作空间桌面文件夹个人开发测试代码学习助手工具服务应用前后端数据自动化脚本设计新建管理系统智能本地模型网站小程序移动客户端笔记旅行照片"
+let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.%+<>/()?~: …理财手环项目看板工作空间桌面文件夹个人开发测试代码学习助手工具服务应用前后端数据自动化脚本设计新建管理系统智能本地模型网站小程序移动客户端笔记旅行照片优化横屏详情布局显示推送通知修复版本发布更新任务切换"
 for c in Set(alphabet) {
     let code = Int(c.unicodeScalars.first!.value)
     let width = c == " " ? 12 : (code > 127 ? 34 : 21)
