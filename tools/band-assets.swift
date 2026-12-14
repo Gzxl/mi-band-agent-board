@@ -33,8 +33,9 @@ let states: [String:(String, Int)] = [
     "waiting":("等你处理",0xff585e), "error":("异常",0xff585e),
     "offline":("未同步",0xa1afbe)
 ]
+let noLocalData = ("暂无数据",0xa1afbe)
 func tile(_ agent: String, _ key: String) {
-    let (text, hex) = states[key]!
+    let (text, hex) = key == "local" ? noLocalData : states[key]!
     let accent = rgb(hex)
     let area = NSBezierPath(roundedRect: NSRect(x: 1,y: 1,width: 198,height: 118), xRadius: 26,yRadius: 26)
     accent.withAlphaComponent(0.105).setFill()
@@ -46,7 +47,7 @@ func tile(_ agent: String, _ key: String) {
     let font = NSFont.systemFont(ofSize: 23, weight: .semibold)
     let x = round(100 - ((name as NSString).size(withAttributes:[.font:font]).width + 37)/2)
     let lamp = NSBezierPath(ovalIn:NSRect(x:x,y:72,width:26,height:26))
-    if key == "offline" {
+    if key == "offline" || key == "local" {
         accent.setStroke()
         lamp.lineWidth = 3
         lamp.stroke()
@@ -63,6 +64,7 @@ func digit(_ c: Character) {
     label(String(c), 15, 27, NSFont.monospacedDigitSystemFont(ofSize: 46, weight: .bold), .white)
 }
 for angle in [90,270] {
+    try bitmap(200,120,angle,"agent-board/assets/status/antigravity-local-\(angle).png") { tile("antigravity","local") }
     for agent in ["codex","antigravity"] {
         for key in states.keys {
             try bitmap(200,120,angle,"agent-board/assets/status/\(agent)-\(key)-\(angle).png") { tile(agent,key) }
@@ -88,7 +90,7 @@ try bitmap(541,212,0,"band-preview.png") {
 
 let detailDir = "agent-board/assets/detail"
 try FileManager.default.createDirectory(atPath:detailDir, withIntermediateDirectories:true)
-let statusLabels = states.merging(["approve":("待批准",0xff585e), "answer":("待回答",0xff585e)]) { old,_ in old }
+let statusLabels = states.merging(["approve":("待批准",0xff585e), "answer":("待回答",0xff585e), "local":noLocalData]) { old,_ in old }
 func piece(_ key: String, _ width: Int, _ height: Int, paint: () -> Void) throws {
     for angle in [90,270] {
         try bitmap(width,height,angle,"\(detailDir)/\(key)-\(angle).png", draw:paint)
@@ -177,7 +179,8 @@ for (key, (title, color)) in statusLabels {
         label(title,196-CGFloat(title.count)*size/2,32,chinese(size),rgb(color))
     }
 }
-for (key,text) in ["used":"已用","active":"进行","donecount":"完成","tool":"工具","project":"项目","back":"轻点返回","sync":"请检查电脑连接","empty":"暂无任务","blank":"暂无记录"] {
+for (key,text) in ["used":"已用","active":"进行","donecount":"完成","tool":"工具","project":"项目","back":"轻点返回","sync":"请检查电脑连接","empty":"暂无任务","blank":"暂无记录",
+                   "local-only":"本机暂无新状态", "cloud-off":"云端任务未接入"] {
     let w = text.count*34
     try piece(key,w,44) { label(text,CGFloat(w)/2,22,chinese(31),soft) }
 }
@@ -261,10 +264,26 @@ for (key,title) in ["more":"更多信息","flip":"翻转","syncAction":"同步",
 for (key,title) in ["finished":"已完成","loading":"加载中","info":"详情","unsure":"待核实"] {
     try piece(key,200,64) { label(title,111,32,chinese(46),key=="finished" ? rgb(0x43ed98) : soft) }
 }
-for key in ["on","off"] {
-    try piece("dot-"+key,14,14) {
-        rgb(key == "on" ? 0xffffff : 0x425365).setFill()
-        NSBezierPath(ovalIn:NSRect(x:2,y:2,width:10,height:10)).fill()
+for (key, width) in [("switch",72),("step",36)] {
+    try piece(key,width,44) {
+        rgb(0x132b40).setFill()
+        NSBezierPath(roundedRect:NSRect(x:3,y:1,width:width-4,height:42),xRadius:13,yRadius:13).fill()
+        let ink = rgb(0x91ddff)
+        if key == "switch" {
+            label("切换",37,22,chinese(27),ink)
+        } else {
+            let arrow = NSBezierPath()
+            for d: CGFloat in [-1,1] {
+                arrow.move(to:NSPoint(x:11,y:22+4*d))
+                arrow.line(to:NSPoint(x:19,y:22+12*d))
+                arrow.line(to:NSPoint(x:27,y:22+4*d))
+            }
+            ink.setStroke()
+            arrow.lineWidth = 3.5
+            arrow.lineJoinStyle = .round
+            arrow.lineCapStyle = .round
+            arrow.stroke()
+        }
     }
 }
 

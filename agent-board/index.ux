@@ -2,7 +2,7 @@
   <div
     class="page"
     style="height: {{pageH}}px"
-    @swipe="(e) => onSwipe(e.direction)"
+    @swipe="handleSwipe"
     @longpress="openMenu"
   >
     <div if="{{noticeText}}" class="notice" style="height: {{pageH}}px" @click="dismissNotice">
@@ -33,13 +33,14 @@
 
     <div elif="{{bandLandscape}}" class="overview" style="height: {{pageH}}px">
       <image class="nav" style="top: {{prevTop}}px" src="{{prevSrc}}" @click="previousAgent"></image>
-      <div class="detail-body" style="top: {{bodyTop}}px; height: {{bodyHeight}}px" @click="tapBody">
-        <image class="fragment" for="{{fragments}}" tid="key" src="{{$item.src}}"
+      <div class="detail-body" style="top: {{bodyTop}}px; height: {{bodyHeight}}px" @click="tapBody" @swipe="handleSwipe">
+        <image class="fragment" for="{{fragments}}" tid="key" src="{{$item.src}}" @swipe="handleSwipe"
           style="left: {{$item.x}}px; top: {{$item.y}}px; width: {{$item.w}}px; height: {{$item.h}}px"></image>
       </div>
-      <div if="{{showPager}}" class="pager-hit" style="left: {{pagerLeft}}px; top: {{pagerTop}}px">
-        <div class="pager-half" @click="tapFirstHalf"></div>
-        <div class="pager-half" @click="tapSecondHalf"></div>
+      <div if="{{showPager}}" class="pager-hit" style="left: {{pagerLeft}}px; top: {{pagerTop}}px; height: {{pagerHeight}}px"
+        @click="tapPager" @swipe="handleSwipe">
+        <image class="fragment" for="{{pagerImages}}" tid="key" src="{{$item.src}}" @swipe="handleSwipe"
+          style="left: {{$item.x}}px; top: {{$item.y}}px; width: {{$item.w}}px; height: {{$item.h}}px"></image>
       </div>
       <image class="nav" style="top: {{nextTop}}px" src="{{nextSrc}}" @click="nextAgent"></image>
     </div>
@@ -112,6 +113,10 @@ const DEFAULT_CARDS = [
   { agent: 'antigravity', fullName: 'Antigravity', state: 'offline', cnLabel: '未同步' }
 ]
 
+// Only a fresh host snapshot can distinguish missing local events from a lost link.
+const NO_LOCAL_AGY = {
+  agent: 'antigravity', fullName: 'Antigravity', state: 'offline', cnLabel: '暂无数据', localOnly: true
+}
 const READY = { accent: '#43ed98', border: '#237d51', bg: '#071910' }
 const ATTENTION = { accent: '#ff585e', border: '#9a3539', bg: '#210b0c' }
 const THEME = {
@@ -194,6 +199,7 @@ function titleGlyphs(title) {
 }
 
 function detailLines(d, more, width) {
+  if (d.localOnly) return [[part('local-only', 238)], [part('cloud-off', 238)]]
   if (d.state === 'offline') return [[part('sync', 238)], [part('back', 136)]]
   const project = d.project ? glyphs(shortProj(d.project)) : []
   const title = titleGlyphs(d.title)
@@ -223,8 +229,8 @@ function detailLines(d, more, width) {
   const headline = lineWidth(named) <= limit || !project.length ? named : project
   let context = prefix.concat(headline.length && limit >= 34 ? fit(headline, limit) : [], suffix)
   if (!context.length) context = tool.length ? tool : [part('empty', 136)]
-  const space = multi && d.total >= 10 ? '' : ' '
-  const counts = [part('active', 68)].concat(glyphs(space + (d.active || 0)), gap,
+  const space = multi ? '' : ' '
+  const counts = [part('active', 68)].concat(glyphs(space + (d.active || 0)), multi ? glyphs(' ') : gap,
     [part('donecount', 68)], glyphs(space + (d.doneCount || 0)))
   const rows = [context, counts]
   if (d.quotas && d.quotas.length) rows.push(usageLine(d.quotas))
@@ -242,16 +248,17 @@ function fragment(images, angle, span, height, key, x, y, w, h) {
 }
 
 function stateKey(c) {
+  if (c.localOnly) return 'local'
   if (c.state === 'waiting' && c.cnLabel === '待批准') return 'approve'
   if (c.state === 'waiting' && c.cnLabel === '待回答') return 'answer'
   return c.state === 'done' ? 'idle' : c.state
 }
 
 function tileFor(c, angle) {
-  const src = '/assets/status/' + c.agent + '-' + (c.state === 'done' ? 'idle' : c.state) + '-' + angle + '.png'
+  const label = stateKey(c)
+  const src = '/assets/status/' + c.agent + '-' + (c.state === 'waiting' ? 'waiting' : label) + '-' + angle + '.png'
   const images = []
   const tile = { key: c.agent, images, src }
-  const label = stateKey(c)
   const explicit = label === 'approve' || label === 'answer'
   if (!c.active || (c.active === 1 && !c.partial && !explicit)) {
     images.push({ key: 'tile', src, x: 0, y: 0, w: 120, h: 200 })
@@ -304,6 +311,8 @@ export default {
     showPager: false,
     pagerLeft: 0,
     pagerTop: 0,
+    pagerHeight: 0,
+    pagerImages: [],
     fragments: [],
     prevTop: 10,
     nextTop: 463,
@@ -468,6 +477,7 @@ export default {
     this.rawCards = DEFAULT_CARDS.map((fallback) => {
       if (!valid) return fallback
       const card = value.cards.find((item) => item && item.agent === fallback.agent)
+      if (card && card.agent === 'antigravity' && card.state === 'offline') return NO_LOCAL_AGY
       return card && THEME[card.state] ? card : fallback
     })
     this.pendingPage = ''
@@ -505,7 +515,6 @@ export default {
     const edge = Math.max(0, Math.floor((H - 520) / 2))
     this.bodyTop = 68 + edge
     this.bodyHeight = H - this.bodyTop * 2
-    this.pagerTop = this.bandAngle === 90 ? this.bodyTop + this.bodyHeight - 112 : this.bodyTop
     this.prevTop = this.bandAngle === 90 ? edge : H - 68 - edge
     this.nextTop = H - 68 - this.prevTop
     this.prevSrc = '/assets/detail/prev-' + this.bandAngle + '.png'
@@ -541,7 +550,7 @@ export default {
       return {
         agent: c.agent, vName: c.fullName, cnStatus: c.cnLabel,
         bg: t.bg, accent: t.accent, border: t.border,
-        context: portraitContext(c, shortProj(c.project)),
+        context: c.localOnly ? '本机暂无新状态' : portraitContext(c, shortProj(c.project)),
         showQuota: typeof pct === 'number' && pct >= 0,
         rightMeta: pct + '%', qColor: quotaColor(pct),
         vQuotaW: Math.round((pct || 0) * 0.52)
@@ -550,11 +559,12 @@ export default {
     if (!this.page) return
     const d = this.rawCards[this.page - 1]
     const theme = THEME[d.state]
+    const localOnly = d.localOnly
     this.detail = {
       name: d.fullName, status: d.cnLabel,
-      context: portraitContext(d, shortProj(d.project)),
+      context: localOnly ? '本机暂无新状态' : portraitContext(d, shortProj(d.project)),
       tool: d.title || d.tool || '',
-      counts: d.state === 'offline' ? '等待同步' : '进行 ' + (d.active || 0) + ' · 完成 ' + (d.doneCount || 0),
+      counts: d.state === 'offline' ? (localOnly ? '云端任务未接入' : '等待同步') : '进行 ' + (d.active || 0) + ' · 完成 ' + (d.doneCount || 0),
       quota: (d.quotas || []).map((q) => q.name + ' ' + q.used + '%').join(' · '),
       footColor: quotaColor(d.quotaPct), bg: theme.bg, border: theme.border, accent: theme.accent
     }
@@ -610,18 +620,21 @@ export default {
     const context = fit(rows[0], width - (warning ? 32 : 0))
     line(context, middle, 44, Math.floor((span - lineWidth(context) + (warning ? 32 : 0)) / 2))
     if (this.showPager) {
-      // Align the touch target with the page number at either orientation.
-      this.pagerLeft = angle === 90 ? 212 - stats - 61 : stats - 17
       const pager = glyphs((d.index + 1) + '/' + d.total)
-      const x = span - lineWidth(pager) - 22
-      line(fit(rows[1], x - 10), stats, 44, 2)
-      line(pager, stats, 44, x)
-      const count = Math.min(d.total, 5)
-      const dot = Math.round((count - 1) * d.index / (d.total - 1))
-      for (let i = 0; i < count; i++) {
-        fragment(images, angle, span, 212, i === dot ? 'dot-on' : 'dot-off',
-          span - 16, stats + 22 - count * 7 + i * 14, 14, 14)
-      }
+      const roomy = lineWidth(rows[1]) + lineWidth(pager) + 88 <= span
+      pager.push(roomy ? part('switch', 72) : part('step', 36))
+      const size = lineWidth(pager)
+      const button = []
+      let pos = 0
+      pager.forEach(item => {
+        fragment(button, angle, size, 68, item.key, pos, 12, item.width, 44)
+        pos += item.width
+      })
+      this.pagerLeft = angle === 90 ? 212 - stats - 56 : stats - 12
+      this.pagerTop = this.bodyTop + (angle === 90 ? span - size : 0)
+      this.pagerHeight = size
+      this.pagerImages = button
+      line(fit(rows[1], span - size - 8), stats, 44, 2)
     } else line(fit(rows[1], width), stats, 44)
     if (four) line(fit(rows[2], width), 156, 44)
     this.fragments = images
@@ -742,22 +755,27 @@ export default {
     if (!(Date.now() < this.ignoreClickUntil)) this.setPage(this.page + 1)
   },
 
-  tapFirstHalf() {
-    if (!(Date.now() < this.ignoreClickUntil)) this.stepTask(this.bandAngle === 90 ? -1 : 1)
-  },
-
-  tapSecondHalf() {
-    if (!(Date.now() < this.ignoreClickUntil)) this.stepTask(this.bandAngle === 90 ? 1 : -1)
+  tapPager() {
+    if (Date.now() < this.ignoreClickUntil || this.menuOpen || this.noticeText) return
+    this.stepTask(1)
   },
 
   stepTask(delta) {
     if (!this.page || !this.showPager || this.finished) return
     const card = this.rawCards[this.page - 1]
     const order = card.order || []
-    const i = order.indexOf(this.selected[card.agent]) + delta
-    if (i < 0 || i >= order.length) return
-    this.selected[card.agent] = order[i]
+    if (order.length < 2) return
+    const i = order.indexOf(this.selected[card.agent])
+    this.selected[card.agent] = order[(i + delta + order.length) % order.length]
     this.renderAll()
+  },
+
+  // Vela swipe does not bubble. Bind to the actual images as well as the gaps.
+  handleSwipe(event) {
+    const now = Date.now()
+    if (!event || this.noticeText || now < this.ignoreSwipeUntil) return
+    this.ignoreSwipeUntil = now + 120
+    this.onSwipe(event.direction)
   },
 
   onSwipe(dir) {
@@ -855,13 +873,7 @@ export default {
 }
 .pager-hit {
   position: absolute;
-  width: 78px;
-  height: 112px;
-  flex-direction: column;
-}
-.pager-half {
-  width: 78px;
-  height: 56px;
+  width: 68px;
 }
 .band-tile {
   position: relative;

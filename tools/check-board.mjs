@@ -194,12 +194,18 @@ function inspectDetail(app,agent) {
   const direction=app.bandAngle
   assert.ok(app.fragments[0].src.endsWith('/'+agent+'-'+direction+'.png'))
   assert.ok(direction===90 ? app.prevTop<app.nextTop : app.prevTop>app.nextTop)
-  for (const piece of app.fragments) {
+  for (const piece of detailPieces(app)) {
     assert.ok(piece.x>=0 && piece.y>=0 && piece.x+piece.w<=212 && piece.y+piece.h<=app.bodyHeight)
     const png=fs.readFileSync('agent-board'+piece.src)
     assert.equal(png.readUInt32BE(16), piece.w)
     assert.equal(png.readUInt32BE(20), piece.h)
   }
+}
+function detailPieces(app) {
+  if (!app.showPager) return app.fragments
+  assert.ok(app.pagerLeft>=0 && app.pagerLeft+68<=212)
+  assert.ok(app.pagerTop>=app.bodyTop && app.pagerTop+app.pagerHeight<=app.bodyTop+app.bodyHeight)
+  return app.fragments.concat(app.pagerImages.map(p=>({...p,x:p.x+app.pagerLeft,y:p.y+app.pagerTop-app.bodyTop})))
 }
 if (process.argv.includes('--preview')) {
   const sample = [
@@ -284,12 +290,37 @@ for(const angle of [90,270]) {
 now+=91
 app.tick()
 assert.ok(app.bandTiles.every(t=>t.src.includes('offline')))
+app.expandAgent('antigravity')
+assert.ok(app.fragments.some(t=>t.src.includes('/sync-')))
 timer()
 app.onStore('board',board)
 assert.ok(app.bandTiles[0].src.includes('idle'))
+for (const angle of [90,270]) {
+  app.onConfig({orientation:String(angle)})
+  assert.equal(app.bandAngle,angle)
+  inspectDetail(app,'antigravity')
+  assert.ok(app.bandTiles.find(t=>t.key==='antigravity').src.endsWith('/antigravity-local-'+angle+'.png'))
+  assert.ok(app.fragments.some(t=>t.src.endsWith('/local-'+angle+'.png')))
+  assert.ok(app.fragments.some(t=>t.src.includes('/local-only-')))
+  assert.ok(app.fragments.some(t=>t.src.includes('/cloud-off-')))
+  assert.ok(!app.fragments.some(t=>t.src.includes('/sync-')))
+  if (app.bandAngle===90) screenshot('agy-local',app)
+}
 app.onConfig({orientation:'0'})
+assert.equal(app.cards[1].cnStatus,'暂无数据')
+assert.equal(app.detail.status,'暂无数据')
+assert.equal(app.detail.context,'本机暂无新状态')
+assert.equal(app.detail.counts,'云端任务未接入')
 assert.equal(app.bandLandscape,false)
 assert.equal(app.cards[0].accent,'#43ed98')
+assert.equal(board.cards[1].cnLabel,'未同步') // UI must not rewrite the host snapshot.
+app.onConfig({orientation:'90'})
+app.collapse()
+screenshot('agy-overview',app)
+app.expandAgent('antigravity')
+app.onStore('board',{sentAt:now,cards:[board.cards[0]]})
+assert.ok(app.fragments.some(t=>t.src.includes('/sync-')))
+assert.ok(app.bandTiles.some(t=>t.src.endsWith('/antigravity-offline-90.png')))
 console.log('OK: alerts, completion, cancellation, stale data, concurrent sessions, 2880 clock layouts, saved flip, details, heartbeat recovery')
 
 // Two requests may be new even when the top card stays red.
@@ -313,7 +344,7 @@ function screenshot(name,app) {
     app.digits.forEach((d,i)=>parts.push({...d,x:app.clockLeft,y:app.clockTop+i*30,w:54,h:30}))
     app.bandTiles.forEach((t,i)=>t.images.forEach(f=>parts.push({...f,x:f.x+app.tilesLeft,y:f.y+app.tilesTop+i*212})))
   } else {
-    app.fragments.forEach(f=>parts.push({...f,y:f.y+app.bodyTop}))
+    detailPieces(app).forEach(f=>parts.push({...f,y:f.y+app.bodyTop}))
     for (const k of ['prev','next']) parts.push({src:app[k+'Src'],x:36,y:app[k+'Top'],w:140,h:68})
   }
   for(const p of parts) {
@@ -331,6 +362,8 @@ for (const angle of [90,270]) {
   const up=angle===90?'right':'left'
   const down=angle===90?'left':'right'
   testApp.onSwipe(down)
+  assert.equal(testApp.selected.codex,list().order[2])
+  testApp.onSwipe(up)
   assert.equal(testApp.selected.codex,list().order[0])
   testApp.onSwipe(up)
   testApp.tapBody()
@@ -343,11 +376,11 @@ for (const angle of [90,270]) {
   testApp.previousAgent()
   assert.equal(testApp.selected.codex,list().order[1])
   testApp.onSwipe(up)
-  testApp.onSwipe(up)
   assert.equal(testApp.selected.codex,list().order[2])
   now++
-  if(angle===90) testApp.tapFirstHalf()
-  else testApp.tapSecondHalf()
+  testApp.tapPager()
+  assert.equal(testApp.selected.codex,list().order[0])
+  testApp.tapPager()
   assert.equal(testApp.selected.codex,list().order[1])
   testApp.onSwipe(down)
   testApp.doFlip()
@@ -422,7 +455,12 @@ for(let i=0;i<21;i++){
   if(pending){const request=pending;pending=null;request();send()}
   assert.equal(testApp.selected.codex,list().order[i+1])
   assert.ok(!testApp.fragments[1].src.includes('loading'))
+  inspectDetail(testApp,'codex')
 }
+testApp.tapPager()
+if(pending){const request=pending;pending=null;request();send()}
+assert.equal(testApp.selected.codex,list().order[0])
+assert.ok(!testApp.fragments[1].src.includes('loading'))
 assert.equal(testApp.page,1)
 now+=91
 testApp.tick()
@@ -474,8 +512,35 @@ for (const angle of [90,270]) {
   push({...running,order:[1,2,3],tasks,active:3})
   view.stepTask(1)
   verifySummary()
-  assert.ok(contains('g35')&&contains('dot-on')&&view.showPager)
+  assert.ok(contains('g35')&&view.showPager)
   if(angle===90) screenshot('multi-full',view)
+  // Match a band on 2/2 with a non-sequential session number.
+  const pair=[{...session,project:'手环',title:'',no:1},{...session,project:'理财',title:'',no:3,dur:'1m'}]
+  const two={...running,active:2,doneCount:20,order:[1,3],tasks:pair,quotas:[{name:'5H',used:43},{name:'7D',used:78}]}
+  push(two)
+  now++
+  assert.equal(view.selected.codex,1)
+  view.tapPager()
+  assert.equal(view.selected.codex,3)
+  inspectDetail(view,'codex')
+  assert.ok(view.pagerImages.at(-1).src.includes('/switch-'))
+  if(angle===90) screenshot('two-second',view)
+  const up=angle===90?'right':'left'
+  view.handleSwipe({direction:up})
+  view.handleSwipe({direction:up})
+  view.tapPager()
+  view.tapBody()
+  assert.equal(view.page,1)
+  assert.equal(view.selected.codex,1)
+  if(angle===90) screenshot('two-first',view)
+  now++
+  view.handleSwipe({direction:angle===90?'left':'right'})
+  assert.equal(view.selected.codex,3)
+  push(two)
+  assert.equal(view.selected.codex,3)
+  now++
+  view.tapPager()
+  assert.equal(view.selected.codex,1)
   push({...running,quotas:[]})
   assert.ok(contains('donecount')&&!contains('quota-red-g57')&&!view.showPager)
   push({...running,quotas:quotas.map(q=>({...q,used:100}))})
@@ -721,3 +786,26 @@ callbacks.shift()()
 assert.deepEqual(alerts,[])
 assert.equal(callbacks.length,0)
 console.log('OK: foreground haptics, real-device ACK, no preview or cache replay, legacy fallback and mute')
+
+// A healthy bridge can outlive yesterday's last local AGY event.
+hub={sessions:{}}
+const localAgy=(hookEventName,at)=>core.applyEvent(hub,'antigravity',{hookEventName,sessionId:'local'},at)
+localAgy('PreInvocation',now-86430)
+localAgy('Stop',now-86401)
+timer()
+const agyView=makePage()
+agyView.onConfig({orientation:'90'})
+agyView.expandAgent('antigravity')
+assert.equal(board.cards[1].state,'offline')
+assert.ok(agyView.fragments.some(t=>t.src.includes('/cloud-off-')))
+for (const [name,state] of [['PreInvocation','running'],['Stop','idle']]) {
+  now+=3
+  localAgy(name,now)
+  timer()
+  agyView.onStore('board',board)
+  assert.equal(board.cards[1].state,state)
+  assert.ok(agyView.bandTiles.some(t=>t.src.endsWith('/antigravity-'+state+'-90.png')))
+  assert.ok(!agyView.fragments.some(t=>t.src.includes('/cloud-off-')))
+}
+assert.deepEqual(alerts,[])
+console.log('OK: expired AGY history, fresh local activity and completion')
