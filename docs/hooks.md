@@ -33,6 +33,8 @@ node hub/config.mjs codex
 | Codex | PermissionRequest | 待批准 |
 | 共用 | Stop | 根据结束原因记录正常完成、主动取消或异常 |
 
+v0.0.4 保存 Antigravity 的 `modelName` 以匹配共享额度组。`Stop` 带 `fullyIdle=false` 时保留运行状态，明确失败或取消优先。正常 `NO_TOOL_CALL` 完成事件只计一次，其他未知终止原因不触发成功提醒。接入云端和额度见 [AGY 指南](antigravity.md)。
+
 ## 独立自测
 
 ```sh

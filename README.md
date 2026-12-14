@@ -1,8 +1,8 @@
-# Agent 看板 · 小米手环 9 NFC
+# Agent 看板 · 小米手环 9 NFC · v0.0.4 开发版
 
 把手环横放在键盘旁，抬眼看 Codex 和 Antigravity 的进度。正常完成默认通知一次，遇到审批、提问或明确失败时也会提醒。取消保持静默。
 
-[下载 v0.0.3 修正版](https://github.com/Gzxl/mi-band-agent-board/releases/tag/v0.0.3-fix) · [开发日志](docs/dev-log.md) · [v0.0.4 需求清单](docs/roadmap-0.0.4.md) · [整体方案](docs/design.md) · [接入 Hook](docs/hooks.md) · [开发与验证](docs/development.md)
+[下载稳定版 v0.0.3 修正版](https://github.com/Gzxl/mi-band-agent-board/releases/tag/v0.0.3-fix) · [开发日志](docs/dev-log.md) · [v0.0.4 需求清单](docs/roadmap-0.0.4.md) · [整体方案](docs/design.md) · [接入 Hook](docs/hooks.md) · [开发与验证](docs/development.md)
 
 | 双 Agent 总览 | 运行中的任务 |
 | --- | --- |
@@ -12,11 +12,23 @@
 
 以上为模拟预览。5H 和 7D 表示两个窗口内**已用**的 Codex 额度，颜色分别计算。任务状态看顶部文字和总览指示灯。
 
+## v0.0.4 开发分支
+
+| 可选秒钟 | 本机与云端混合任务 |
+| --- | --- |
+| ![秒钟](docs/images/seconds.png) | ![云端详情](docs/images/cloud.png) |
+| **模型组剩余额度** | **窗口重置倒计时** |
+| ![本机额度](docs/images/agy-local-active.png) | ![重置时间](docs/images/resets.png) |
+
+上图是模拟数据。[AGY 接入指南](docs/antigravity.md)说明如何分别启用本机 Hook、官方 CLI 额度及实验性云端页面采集。真实账号额度已通过本地读取和模拟显示测试。云端适配器已通过构造页面的测试，仍需用已登录的任务列表验证。秒钟和运行时限时亮屏均默认关闭。
+
+只做本地自测时运行 `npm test` 和 `npm run package` 即可，不需要替换现有安装。应用、名称助手和 AGY 工具包分别输出到 `dist/`。当前分支不改动稳定版发布。两版共用包名，不能在同一手环并排安装。
+
 ## 在 Mac 上安装
 
 适配目标为小米手环 9 NFC 和 macOS 上的 [wristkit 0.5.0](https://github.com/zbysir/wristkit/tree/v0.5.0)。先在 wristkit 里完成手环连接。
 
-1. 下载 [agent-board-v0.0.3-fix.zip](https://github.com/Gzxl/mi-band-agent-board/releases/download/v0.0.3-fix/agent-board-v0.0.3-fix.zip)，解压得到 `agent-board` 文件夹。也可使用完整源码中的同名目录。
+1. 开发版用本分支生成的 `dist/agent-board-v0.0.4.zip`。回退时下载 [agent-board-v0.0.3-fix.zip](https://github.com/Gzxl/mi-band-agent-board/releases/download/v0.0.3-fix/agent-board-v0.0.3-fix.zip)，解压得到 `agent-board` 文件夹。也可使用完整源码中的同名目录。
 2. 在访达按 `⌘⇧G`，前往 `~/Library/Application Support/miband-pet/apps/`，放入整个文件夹。确认最终路径为 `apps/agent-board/manifest.json`。升级时先把旧目录移到 apps 外备份。
 3. 在 wristkit **右侧向下滚过看板设置**，找到 **App → Agent 看板**。核对读取 `~/.codex/sessions`、`~/.agent-hub` 和通知、点亮手环权限，接受后点 **允许**。显示「收回权限」即已授权。
 4. 点击「装到手环」或「更新」，再点「在手环上打开」。保持 Mac 上的 wristkit 运行，启动一次本地 Codex 任务。
@@ -28,13 +40,14 @@ Codex 默认从本机会话文件获取状态。Mac 推送脚本随应用加载�
 - **退出和重开**　看板是独立的手环应用。横屏详情点中间回总览，长按总览，点「退出看板」。回到表盘后，从底部上滑打开应用列表，点「Agent 看板」即可重开。也可在 Mac 上点「在手环上打开」。旧版只有两个按钮时需先在 wristkit 更新手环应用。
 - **手环系统设置**　在应用列表点「设置」→「显示与亮度」调整亮屏时间。系统手势见[小米手环 9 操作说明](https://www.mi.com/ph/support/faq/details/KA-230116/)。
 - **看板设置**　在 Mac 打开 wristkit，左侧「预览」选「Agent 看板」，右侧顶部可以改方向、提醒、亮屏间隔和免打扰。下方「App」列表用于授权、更新和打开应用。长按横屏详情可打开「更多信息」。
-- **等你时保持亮屏**　仅在等待批准或回答时定时点亮，受免打扰和「不提醒」限制。间隔可设 5～60 秒，要短于手环自动熄屏时间。普通运行和空闲时仍按系统设置熄屏。
+- **等你时保持亮屏**　仅在等待批准或回答时定时点亮，受免打扰和「不提醒」限制。间隔可设 5～60 秒，要短于手环自动熄屏时间。普通运行和空闲时默认按系统设置熄屏。
+- **运行时亮屏**　「桌面亮屏时长」设为 1～60 分钟时，仅看板在前台且有任务运行时定期唤醒。退出、到时或免打扰期间停止。时钟显示秒只在总览刷新，不改变蓝牙推送频率。
 
 ![横屏总览长按菜单模拟预览](docs/images/menu.png)
 
 ## 让看板显示真实项目名
 
-从 v0.0.3 完整源码目录运行 `python3 hub/sync-labels.py` 即可同步一次。要在 Mac 登录后每 30 秒同步一次，可运行 `python3 hub/label-service.py install`。手环安装 ZIP 不含后台助手。也可以单独下载[名称同步工具包](https://github.com/Gzxl/mi-band-agent-board/releases/download/v0.0.3-fix/agent-board-labels-v0.0.3.zip)，详见[名称同步和隐私](docs/labels.md)。
+从完整源码目录运行 `python3 hub/sync-labels.py` 即可同步一次。要在 Mac 登录后每 30 秒同步一次，可运行 `python3 hub/label-service.py install`。手环安装 ZIP 不含后台助手。也可以单独下载[名称同步工具包](https://github.com/Gzxl/mi-band-agent-board/releases/download/v0.0.3-fix/agent-board-labels-v0.0.3.zip)，详见[名称同步和隐私](docs/labels.md)。
 
 在 wristkit 的「项目简称」可填写 `demo=演示;web=网站`。项目简称优先，其次使用工作台项目名、仓库名或目录名。可关闭「显示会话标题」。标题为空时不会拿聊天内容补位。
 
@@ -45,7 +58,7 @@ Codex 默认从本机会话文件获取状态。Mac 推送脚本随应用加载�
 | 🟢 空闲 | 所有任务已结束或目前空闲 | 每项成功完成默认提醒一次，同时完成合并，取消静默 |
 | 🟡 运行中 | 有会话在执行 | 静默 |
 | 🔴 等你处理 / 异常 | 需要回答、批准或处理失败 | 等待默认 5 分钟后仅追加一次提醒 |
-| 暂无数据 | 修正版已收到 Mac 快照，但没有有效的本机 Antigravity 状态 | 静默，云端状态未知 |
+| 暂无数据 | 已收到 Mac 快照，但没有可靠的 Antigravity 状态 | 按详情区分缺少本机事件与云端过期 |
 | 未同步 | 缺少有效快照、卡片或状态已过期 | 不猜测结果 |
 
 - 点卡片查看项目、会话标题、时长、进行数、完成数和可用额度。单任务的编号放在长按菜单的「更多信息」里。
@@ -63,7 +76,7 @@ Codex 默认从本机会话文件获取状态。Mac 推送脚本随应用加载�
 
 ## 如果只看到时钟
 
-先检查 App 列表中的权限按钮和连接状态。两个卡片都显示「未同步」时，可在详情长按选择「同步」。如果 Antigravity 显示「暂无数据」（原版显示「未同步」），先确认任务是否在本机执行。看板只读取本机 Hook 事件，暂未接入 [Remote Agents 云端任务](https://antigravity.google/docs/remote-agents/)。本地任务再按[分段排查](docs/design.md#排查同步)检查。
+先检查 App 列表中的权限按钮和连接状态。两个卡片都显示「未同步」时，可在详情长按选择「同步」。如果 Antigravity 显示「暂无数据」（原版显示「未同步」），先确认任务是否在本机执行。本机 Hook 无法单独反映云端进度。云端任务请检查[可选采集器](docs/antigravity.md)的识别条数和心跳。本地任务再按[分段排查](docs/design.md#排查同步)检查。
 
 ## 仓库导航
 

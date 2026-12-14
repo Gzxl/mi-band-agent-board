@@ -4,6 +4,8 @@ import os from 'node:os'
 import vm from 'node:vm'
 import {execFileSync} from 'node:child_process'
 import * as core from '../agent-board/core.js'
+import {reduceCloud} from '../hub/cloud-feed.mjs'
+import {normalizeUsage} from '../hub/agy-usage.mjs'
 
 const read = name => fs.readFileSync('agent-board/' + name,'utf8')
 // wristkit 0.5.0 maps both Mac SDK names to miband/server in buildFor.
@@ -34,6 +36,7 @@ class Clock extends Date {
 const sid = '00000000-0000-0000-0000-000000000001'
 const file = '/mock/.codex/sessions/2026/12/12/rollout-' + sid + '.jsonl'
 let hub = {sessions:{}}
+let cloudSample=null,usageSample=null
 let raw = ''
 let timer, board, direction
 const alerts = []
@@ -52,13 +55,18 @@ const context = {
   stat: live ? path => {const s=fs.statSync(path);return {mtime:s.mtimeMs,size:s.size}} :
     path => ({mtime:now*1000, size:(archive[path] || raw).length}),
   readFile: live ? (path, options) => {
+    if (process.env.BOARD_SAMPLE_DIR && /\/agy-(usage|cloud)\.json$/.test(path)) {
+      return fs.readFileSync(process.env.BOARD_SAMPLE_DIR+'/'+path.split('/').pop(),'utf8')
+    }
     if (!options) return fs.readFileSync(path,'utf8')
     const size=fs.statSync(path).size
     const data=Buffer.alloc(Math.min(size,options.tail))
     const fd=fs.openSync(path,'r')
     try { fs.readSync(fd,data,0,data.length,size-data.length) } finally { fs.closeSync(fd) }
     return data.toString()
-  } : path => path.endsWith('/board-labels.json') ? JSON.stringify(labels) : archive[path] || (path === file ? raw : JSON.stringify(hub)),
+  } : path => path.endsWith('/agy-cloud.json') ? JSON.stringify(cloudSample) :
+    path.endsWith('/agy-usage.json') ? JSON.stringify(usageSample) :
+    path.endsWith('/board-labels.json') ? JSON.stringify(labels) : archive[path] || (path === file ? raw : JSON.stringify(hub)),
   notifyBand: (title,body) => {messages.push([title,body]);alerts.push('notify')}, wakeBand: () => alerts.push('wake'),
   on(name,fn){handlers[name]=fn}, onConfig(){}, getConfig:()=>cfg, setInterval:fn=>timer=fn,
   publish:(name,b)=>{assert.equal(name,'board');board=b}
@@ -75,6 +83,27 @@ if (live) {
   console.log('Local files → server → simulated wristkit → detail', board.cards.map(c=>[c.agent,c.state,c.active]),'bytes',Buffer.byteLength(JSON.stringify(board)))
   assert.ok(!JSON.stringify(board).includes(os.homedir()))
   console.log('Active task names present',board.cards.map(c=>[c.agent,!!c.project,!!c.title]))
+  const card=board.cards[1]
+  if(process.env.BOARD_SAMPLE_DIR) {
+    assert.ok(card.groups?.length,'missing or expired isolated usage sample')
+    app.expandAgent('antigravity')
+    for(const angle of [90,270]) {
+      app.onConfig({orientation:String(angle)})
+      if(app.bandAngle!==angle) app.doFlip()
+      app.selectBandTile('more')
+      const groupCount=card.groups.length
+      for(let i=0;i<groupCount;i++){
+        const task=app.currentTask(card)
+        inspectDetail(app,task.source?'agy-'+task.source:'antigravity')
+        assert.ok(app.fragments.some(f=>f.src.includes('/remaining-')))
+        assert.ok(app.fragments.some(f=>f.src.includes('/resets-')))
+        app.tapPager()
+      }
+      app.selectBandTile('less')
+    }
+    assert.ok(!JSON.stringify(card).includes('conversation_id'))
+    console.log('Verified live quota rendering at 90/270, groups:',card.groups.length)
+  }
   process.exit(0)
 }
 if (replay) {
@@ -192,7 +221,7 @@ let app=makePage()
 assert.equal(app.pageH,541)
 function inspectDetail(app,agent) {
   const direction=app.bandAngle
-  assert.ok(app.fragments[0].src.endsWith('/'+agent+'-'+direction+'.png'))
+  assert.ok(app.fragments[0].src.endsWith('/'+agent+'-'+direction+'.png'), app.fragments[0].src)
   assert.ok(direction===90 ? app.prevTop<app.nextTop : app.prevTop>app.nextTop)
   for (const piece of detailPieces(app)) {
     assert.ok(piece.x>=0 && piece.y>=0 && piece.x+piece.w<=212 && piece.y+piece.h<=app.bodyHeight)
@@ -809,3 +838,168 @@ for (const [name,state] of [['PreInvocation','running'],['Stop','idle']]) {
 }
 assert.deepEqual(alerts,[])
 console.log('OK: expired AGY history, fresh local activity and completion')
+
+// v0.0.4: one local task, two remote tasks, two quota groups, one AGY card.
+cfg.notifyDone=true
+band.foreground=false
+hub={sessions:{}}
+now+=2
+const usage={status:'SUCCESS',command:{name:'usage',data:{groups:[
+  {name:'Gemini Models',description:'Models within this group: Gemini 4 Neon, Gemini 4 Carbon',buckets:[
+    {window:'weekly',remaining_fraction:.85,reset_time:new Date((now+200000)*1000).toISOString()},
+    {window:'5h',remaining_fraction:.71,reset_time:new Date((now+3600)*1000).toISOString()}]},
+  {name:'Claude and GPT models',models:['Claude Sonnet 5.5'],buckets:[
+    {window:'weekly',remaining_fraction:0,reset_time:new Date((now+80000)*1000).toISOString()},
+    {window:'5h',remaining_fraction:1}]}
+]}}}
+usageSample=normalizeUsage(usage,now)
+const agy=()=>board.cards[1]
+const local=(hookEventName='PreInvocation',opts={})=>core.applyEvent(hub,'antigravity',
+  {conversationId:'local-123',hookEventName,projectName:'手环',modelName:'gemini-4-neon-medium',...opts},now)
+local()
+const a={id:'cloud-job-1',project:'测试',model:'Claude Sonnet 5.5',state:'running'}
+const b={id:'cloud-job-2',project:'开发',model:'Gemini 4 Carbon',state:'running'}
+function cloudTick(...tasks) {
+  cloudSample=reduceCloud(cloudSample,{tasks,at:now},now)
+  timer()
+}
+cloudTick(a,b,{...a})
+assert.equal(agy().active,3)
+assert.equal(agy().tasks.filter(t=>t.source==='cloud').length,2)
+assert.deepEqual(Array.from(agy().tasks,t=>t.group).sort(),[0,0,1])
+assert.equal(agy().groups[1].windows[1].value,0)
+assert.ok(!JSON.stringify(board).includes(a.id))
+assert.ok(!JSON.stringify(board).includes('Sonnet'))
+assert.deepEqual(alerts,[])
+for (const angle of [90,270]) {
+  const watch=makePage()
+  watch.onConfig({orientation:String(angle),showSeconds:true})
+  if(watch.bandAngle!==angle) watch.doFlip()
+  assert.equal(watch.digits.length,8)
+  assert.equal(watch.clockHeight,240)
+  if (now%10===9) {now++;watch.tick()}
+  const initial=watch.digits.map(v=>v.src)
+  const rev=board.revision
+  now++
+  watch.tick()
+  assert.equal(initial.filter((v,i)=>v!==watch.digits[i].src).length,1)
+  assert.equal(board.revision,rev)
+  assert.equal(watch.clock.length,8)
+  const stamp=watch.digits.map(d=>d.src.split('/').pop().split('-')[0].replace('colon',':'))
+  assert.equal((angle===90?stamp:stamp.reverse()).join(''),watch.clock)
+  if(angle===90) screenshot('seconds',watch)
+  watch.expandAgent('antigravity')
+  assert.equal(watch.digits.length,5)
+  const seen=new Set()
+  for(let i=0;i<3;i++){
+    const task=watch.currentTask(agy())
+    inspectDetail(watch,'agy-'+task.source)
+    seen.add(task.no)
+    const has=k=>watch.fragments.some(f=>f.src.includes('/'+k+'-'))
+    assert.ok(has(task.group===0?'gemini':'claude-gpt')&&has('remaining')&&has('week'))
+    assert.ok(!has('g8230'))
+    if(angle===90) screenshot(task.source==='cloud'&&task.group===1?'cloud':'agy-'+task.source+'-active',watch)
+    watch.tapPager()
+  }
+  assert.equal(seen.size,3)
+  const selected=watch.selected.antigravity
+  watch.selectBandTile('more')
+  assert.equal(watch.moreTotal,3)
+  for(let i=0;i<3;i++){
+    inspectDetail(watch,'agy-'+watch.currentTask(agy()).source)
+    if(i<2) assert.ok(watch.fragments.some(f=>f.src.includes('/resets-')))
+    if(i===0&&angle===90) screenshot('resets',watch)
+    watch.tapPager()
+    assert.equal(watch.selected.antigravity,selected)
+  }
+  watch.selectBandTile('less')
+  watch.tapBody()
+  assert.equal(watch.digits.length,8)
+  watch.openMenu()
+  assert.equal(watch.digits.length,5)
+  watch.closeMenu()
+  assert.equal(watch.digits.length,8)
+  watch.onConfig({orientation:String(angle),showSeconds:false})
+  assert.equal(watch.digits.length,5)
+}
+now+=2
+local('Stop',{fullyIdle:false,terminationReason:'NO_TOOL_CALL'})
+cloudTick({...a,state:'waiting',reason:'approval'},b)
+assert.equal(agy().active,3)
+assert.equal(agy().cnLabel,'待批准')
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+now+=2
+cloudTick({...a,state:'waiting',reason:'approval'},b)
+assert.deepEqual(alerts,[])
+now+=2
+cloudTick({...a,state:'running'},b)
+now+=2
+cloudTick({...a,state:'done'},{...b,state:'idle'})
+assert.deepEqual(alerts.splice(0),['notify'])
+assert.equal(agy().active,1)
+assert.equal(agy().doneCount,1)
+now+=2
+cloudTick({...a,state:'done'},{...b,state:'idle'})
+assert.deepEqual(alerts,[])
+now+=91
+local('PreInvocation',{modelName:'Claude Sonnet 5.5'})
+timer()
+assert.equal(agy().active,1)
+assert.equal(agy().partial,true)
+assert.equal(agy().tasks[0].group,1)
+assert.equal(agy().cloud,'stale')
+now+=2
+cloudTick({...a,state:'done'},b)
+assert.deepEqual(alerts,[])
+now+=2
+cloudTick({...b,state:'error'})
+assert.equal(agy().state,'error')
+assert.deepEqual(alerts.splice(0),['notify','wake'])
+now+=2
+local('Stop',{fullyIdle:true,terminationReason:'NO_TOOL_CALL'})
+cloudTick({...b,state:'idle'})
+assert.deepEqual(alerts.splice(0),['notify'])
+now++
+local('Stop',{fullyIdle:true,terminationReason:'NO_TOOL_CALL'})
+timer()
+assert.deepEqual(alerts,[])
+now+=610
+timer()
+assert.ok(!agy().groups)
+assert.equal(agy().state,'offline')
+assert.deepEqual(alerts,[])
+console.log('OK: local + two remote tasks, source labels, dedup, background work, group switch, stale/reconnect, quota pages and seconds')
+
+cfg.desktopMinutes=1
+cfg.keepAwakeSec=10
+band.foreground=true
+local()
+timer()
+assert.deepEqual(alerts,[])
+handlers.visibility(true)
+timer()
+assert.deepEqual(alerts.splice(0),['wake'])
+now+=9
+timer()
+assert.deepEqual(alerts,[])
+now++
+timer()
+assert.deepEqual(alerts.splice(0),['wake'])
+now+=50
+handlers.visibility(true)
+timer()
+assert.deepEqual(alerts,[])
+handlers.visibility(false)
+now+=12
+timer()
+assert.deepEqual(alerts,[])
+cfg.quietStart=new Clock().getHours()
+cfg.quietEnd=(cfg.quietStart+1)%24
+handlers.visibility(true)
+timer()
+assert.deepEqual(alerts,[])
+cfg.quietStart=-1
+band.foreground=false
+timer()
+assert.deepEqual(alerts,[])
+console.log('OK: bounded desktop wake, exit, quiet hours and foreground gate')

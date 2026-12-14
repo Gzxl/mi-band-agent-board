@@ -13,7 +13,7 @@ import {
   notifyBand,
   wakeBand
 } from 'miband/server'
-import { DEFAULTS, summarize, fmtElapsed, readTurn, safeLabel } from './core.js'
+import { DEFAULTS, summarize, fmtElapsed, readTurn, safeLabel, agyQuotas, matchGroup, mergeCloud } from './core.js'
 
 const STATE_FILE = home + '/.agent-hub/state.json'
 const CODEX_DIR = home + '/.codex/sessions'
@@ -29,6 +29,19 @@ let files = []
 let latestFile = ''
 let turns = {}
 let codexWindows = []
+let groups = []
+let quotaUntil = 0
+let cloud = 'off'
+let desktopStart = 0
+let visibleAt = 0
+let exited = false
+
+function optionalSample(name) {
+  try {
+    const data = JSON.parse(readFile(home + '/.agent-hub/agy-' + name + '.json'))
+    return data && data.version === 1 ? data : null
+  } catch (e) { return null }
+}
 const pageSize = 5
 const indices = { codex: {}, antigravity: {} }
 const numbers = { codex: 0, antigravity: 0 }
@@ -290,6 +303,11 @@ function readSessions(now, force) {
       }
     } catch (e) { incomplete = true }
   }
+  const feed = optionalSample('cloud')
+  cloud = !feed && cloud !== 'off' ? 'stale' : mergeCloud(sessions,feed,now)
+  const usage = optionalSample('usage')
+  groups = agyQuotas(usage,now)
+  quotaUntil = groups.length ? Number(usage.at) + 600 : 0
   loadNames(force)
   decorate(sessions, cache)
   turns = cache
@@ -307,6 +325,8 @@ function taskView(task, now) {
   const elapsed = Math.max(0, now - (s.since || s.lastTs))
   return {
     no: task.no, state: s.state,
+    source:s.agent === 'antigravity' ? (s.source === 'cloud' ? 'cloud' : 'local') : undefined,
+    group:s.agent === 'antigravity' && groups.length ? matchGroup(groups,s.model) : undefined,
     cnLabel: s.state === 'waiting' ? s.waitingFor || (s.lastEvent === 'PermissionRequest' ? '待批准' : LABEL.waiting) : LABEL[s.state],
     dur: elapsed < 60 ? '<1m' : fmtElapsed(elapsed),
     project: s.project || '', title: s.title || '', tool: safeLabel(short(s.tool), 32)
@@ -321,7 +341,12 @@ function buildCards(sessions, now, requests) {
     const tasks = []
     const ended = []
     const ids = indices[agent]
-    let partial = agent === 'codex' && incomplete
+    const agy = agent === 'antigravity'
+    let partial = agy ? (cloud === 'stale' || cloud === 'partial') : incomplete
+    // Invalidate paging handles for tasks removed by an expired data source.
+    for (const id of Object.keys(ids)) {
+      if (!sessions[id] || now - sessions[id].lastTs > DEFAULTS.sessionTtlSec) delete ids[id]
+    }
     let doneCount = 0
     for (const id of Object.keys(sessions)) {
       const s = sessions[id]
@@ -344,7 +369,7 @@ function buildCards(sessions, now, requests) {
     let attention = 0
     for (const task of tasks) {
       const s = task.session
-      if (s.state === 'running') continue
+      if (s.state === 'running' || s.silent) continue
       attention++
       const origin = [agent, task.id, s.turnId || s.turnStart, s.state, s.waitingFor || ''].join('|')
       const key = s.requestId ? origin + '|' + s.requestId : openRequests[origin] || origin + '|' + s.since
@@ -358,6 +383,10 @@ function buildCards(sessions, now, requests) {
     const top = tasks.length ? taskView(tasks[0], now) : {}
     return {
       agent, fullName: NAMES[agent], state, cnLabel: top.cnLabel || LABEL[state],
+      source: top.source, group: top.group,
+      cloud: agy ? cloud : undefined,
+      groups: agy && groups.length ? groups.map(g => ({name:g.name,windows:g.windows})) : undefined,
+      quotaUntil: agy && groups.length ? quotaUntil : undefined,
       dur: top.dur || '', project: top.project || (live ? row.project : ''), tool: top.tool || '',
       title: tasks.length ? top.title : (live ? row.title || '' : ''),
       active: tasks.length, attention, partial, doneCount, ended,
@@ -394,7 +423,7 @@ function newCompletions(sessions, now, continuous) {
       }
     }
     completed[id] = { at, turnId: s.turnId, start: s.turnStart }
-    if (continuous && at >= baseline) result.push(s)
+    if (continuous && !s.silent && at >= baseline) result.push(s)
   }
   return result
 }
@@ -467,7 +496,14 @@ function checkAlerts(cards, requests, sessions, now) {
       lastWakeAt = now
     }
   }
-  if (cfg.keepAwake && cards.some(c => c.state === 'waiting')) {
+  const limit = Math.min(60,Math.floor(Number(cfg.desktopMinutes) || 0)) * 60
+  const band = getStore('band')
+  const running = cards.some(c => c.active > c.attention)
+  if (!running || limit <= 0) desktopStart = 0
+  const visible = visibleAt && now - visibleAt < 65 && band && band.connected && band.foreground
+  if (running && limit > 0 && visible && !desktopStart) desktopStart = now
+  const desktop = running && visible && now - desktopStart < limit
+  if (!exited && (desktop || (cfg.keepAwake && cards.some(c => c.state === 'waiting')))) {
     const gap = Math.max(5, Math.min(60, Number(cfg.keepAwakeSec) || 50))
     if (now - lastWakeAt >= gap) {
       safeWake()
@@ -505,6 +541,16 @@ function run(force, pageOnly) {
 
 health('started')
 on('doneAck', id => finishNotice(id, true))
+on('visibility', visible => {
+  if (visible === true) {
+    visibleAt = Math.floor(Date.now()/1000)
+    exited = false
+  } else {
+    visibleAt = 0
+    desktopStart = 0
+    exited = true
+  }
+})
 on('page', req => {
   if (!req || (req.agent !== 'codex' && req.agent !== 'antigravity') || req.epoch !== epoch) return
   focus[req.agent] = Number(req.no)

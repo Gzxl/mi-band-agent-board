@@ -17,3 +17,5 @@ hooks.json
 band-*.png
 board-labels.json
 __pycache__/
+agy-cloud.json
+agy-usage.json

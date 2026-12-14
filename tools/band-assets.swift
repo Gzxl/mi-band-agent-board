@@ -295,3 +295,18 @@ for (tone,hex) in ["green":0x43ed98, "yellow":0xffd338, "red":0xff585e] {
         }
     }
 }
+
+// Compact labels leave room for two independent 100% windows at 384 px.
+for (key,title,w,size) in [
+    ("agy-local","AGY 本机",184,35), ("agy-cloud","AGY 云端",184,35),
+    ("remaining","剩余",54,25), ("week","周",30,27), ("hours5","5H",34,25),
+    ("gemini","Gemini",80,23), ("claude-gpt","C+GPT",80,23),
+    ("resets","重置",60,28), ("times","次",30,27),
+    ("cloud-stale","云端状态已过期",238,31), ("cloud-partial","云端数据不完整",238,31),
+    ("data-gap","暂无可靠状态",204,31), ("gap","数据不完整",170,31)
+] {
+    let h = key.hasPrefix("agy-") ? 64 : 44
+    try piece(key,w,h) {
+        label(title,CGFloat(w)/2,CGFloat(h)/2,chinese(CGFloat(size)),h == 64 ? .white : soft)
+    }
+}

@@ -48,6 +48,8 @@ export function normalize(agent, payload) {
   return {
     event: p.hookEventName || p.hook_event_name || '',
     sid: p.conversationId || 'default',
+    model: safeLabel(p.modelName, 64),
+    fullyIdle: typeof p.fullyIdle === 'boolean' ? p.fullyIdle : undefined,
     project: basename(ws),
     tool: (p.toolCall && p.toolCall.name) || '',
     reason: p.terminationReason || '',
@@ -60,6 +62,8 @@ function startRunning(s, now) {
   if (s.state !== 'running' && s.state !== 'waiting') s.turnStart = now
   s.waitingFor = ''
   s.requestId = ''
+  delete s.errorKind
+  delete s.fullyIdle
   s.state = 'running'
   s.since = s.turnStart || now
 }
@@ -74,6 +78,11 @@ export function applyEvent(state, agent, payload, now) {
   const key = `${agent}:${n.sid}`
   const s = state.sessions[key] || { agent, sid: n.sid, state: 'idle', since: now, turnStart: 0 }
   if (n.project) s.project = n.project
+  if (n.model) s.model = n.model
+  if (agent === 'antigravity' && n.event === 'Stop') {
+    s.fullyIdle = n.fullyIdle
+    if (s.lastEvent === 'Stop' && s.state === 'done' && !n.error && !['USER_CANCELED','ERROR'].includes(n.reason)) return state
+  }
   const label = safeLabel(payload.projectName || payload.project_name, 32)
   const title = safeLabel(payload.thread_name || payload.session_title || payload.conversationTitle || payload.sessionTitle)
   if (label) s.projectName = label
@@ -116,7 +125,14 @@ export function applyEvent(state, agent, payload, now) {
         s.errorKind = 'error'
       } else if (n.reason === 'USER_CANCELED') {
         s.state = 'idle'
+      } else if (agent === 'antigravity' && n.fullyIdle === false) {
+        startRunning(s, now)
+        s.fullyIdle = false
+        break
+      } else if (agent === 'antigravity' && n.reason && n.reason !== 'NO_TOOL_CALL') {
+        s.state = 'offline'
       } else {
+        delete s.errorKind
         s.state = 'done'
         s.doneCount = (s.doneCount || 0) + 1
       }
@@ -270,4 +286,73 @@ export function readTurn(raw, previous) {
     }
   }
   return session && Object.assign({}, session, {project, projectName, repo, title})
+}
+
+// Keep account data on the Mac. The band receives small display groups and
+// one numeric group index per task, never the list of model identifiers.
+export function agyQuotas(sample, now) {
+  if (!sample || sample.version !== 1 || !(sample.at <= now + 10 && sample.at > now - 600) || !Array.isArray(sample.groups)) return []
+  const groups = []
+  for (const g of sample.groups.slice(0,12)) {
+    const name = safeLabel(g && g.name, 48)
+    if (!name || !Array.isArray(g.buckets)) continue
+    const short = /^gemini models$/i.test(name) ? 'Gemini' : /^claude and gpt models$/i.test(name) ? 'C+GPT' : name
+    const windows = []
+    for (const b of g.buckets.slice(0,8)) {
+      const key = safeLabel(b && b.window, 16)
+      if (!key || (b.reset && !(b.reset > now))) continue
+      const label = key === 'weekly' ? 'W' : key.toUpperCase()
+      const unit = Number.isInteger(b.pct) && b.pct >= 0 && b.pct <= 100 ? '%' : ''
+      if (!unit && !(Number.isSafeInteger(b.count) && b.count >= 0)) continue
+      const value = unit ? b.pct : b.count
+      windows.push({label, value, unit, reset:b.reset || 0})
+    }
+    windows.sort((a,b) => (a.label === '5H' ? 0 : 1) - (b.label === '5H' ? 0 : 1))
+    if (windows.length) groups.push({name:short, windows, models:Array.isArray(g.models) ? g.models : []})
+  }
+  return groups
+}
+
+export function matchGroup(groups, model) {
+  const key = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g,'')
+  const id = key(model)
+  if (!id) return -1
+  let match = -1
+  for (let i = 0; i < groups.length; i++) {
+    const found = groups[i].models.some(m => {
+      const k = key(m)
+      return k && (id === k || (id.startsWith(k) && /^(low|medium|high|minimal|xhigh)$/.test(id.slice(k.length))))
+    })
+    if (found) {
+      if (match !== -1) return -1
+      match = i
+    }
+  }
+  return match
+}
+
+// A cloud feed is optional. A missing row, an unrecognized status or a
+// disconnected collector provides no evidence that a job finished.
+export function mergeCloud(sessions, feed, now) {
+  if (!feed) return 'off'
+  if (feed.version !== 1 || !Array.isArray(feed.tasks) || !(feed.at <= now + 10 && feed.at > now - 90)) return 'stale'
+  let partial = !!feed.partial
+  for (const t of feed.tasks.slice(0,100)) {
+    const closed = t && ['done','idle','error'].includes(t.state)
+    if (!t || !/^[a-f0-9]{32}$/.test(t.id) || !['running','waiting','done','error','idle'].includes(t.state) ||
+        !(t.seen > now - (closed ? DEFAULTS.sessionTtlSec : 90) && t.seen <= now + 10 && t.changed > 0 && t.changed <= t.seen)) {
+      partial = true
+      continue
+    }
+    const id = 'antigravity:cloud:' + t.id
+    if (sessions[id] && sessions[id].since >= t.changed) continue
+    sessions[id] = {
+      agent:'antigravity', source:'cloud', state:t.state, project:safeLabel(t.project,32),
+      model:safeLabel(t.model,64), lastTs:closed ? t.changed : t.seen, since:t.changed,
+      turnStart:t.start || t.changed, turnId:String(t.round || t.start || t.changed),
+      waitingFor:t.reason === 'approval' ? '待批准' : t.reason === 'answer' ? '待回答' : '',
+      doneCount:Math.max(0,Math.floor(Number(t.completed) || 0)), silent:t.silent === true
+    }
+  }
+  return partial || feed.tasks.length > 100 || !feed.tasks.length ? 'partial' : 'live'
 }

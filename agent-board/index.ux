@@ -16,7 +16,7 @@
       <image class="band-action" for="{{bandMenu}}" tid="key" src="{{$item.src}}" @click="selectBandTile($item.key)"></image>
     </div>
     <div elif="{{bandLandscape && page === 0}}" class="overview" style="height: {{pageH}}px">
-      <div class="digits" style="left: {{clockLeft}}px; top: {{clockTop}}px">
+      <div class="digits" style="left: {{clockLeft}}px; top: {{clockTop}}px; height: {{clockHeight}}px">
         <image class="digit" for="{{digits}}" tid="key" src="{{$item.src}}"></image>
       </div>
       <div class="band-tiles" style="left: {{tilesLeft}}px; top: {{tilesTop}}px">
@@ -129,9 +129,9 @@ function pad2(n) {
   return n < 10 ? '0' + n : '' + n
 }
 
-function nowClock() {
+function nowClock(seconds) {
   const d = new Date()
-  return pad2(d.getHours()) + ':' + pad2(d.getMinutes())
+  return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + (seconds ? ':' + pad2(d.getSeconds()) : '')
 }
 
 function quotaColor(pct) {
@@ -178,9 +178,9 @@ function fit(parts, width) {
 // Use the same totals and usage windows as the compact Mac preview. A
 // session owns the project and time, while its parent card owns the totals.
 function usageLine(quotas) {
-  let row = []
+  let row = [part('used',68)]
   for (const q of quotas || []) {
-    if (row.length) row = row.concat(glyphs('   '))
+    row = row.concat(glyphs(' '))
     const color = q.used >= 85 ? 'red' : q.used >= 60 ? 'yellow' : 'green'
     const value = glyphs(q.used + '%').map(g => part('quota-' + color + '-' + g.key, g.width))
     row = row.concat(glyphs(q.name + ' '), value)
@@ -198,8 +198,62 @@ function titleGlyphs(title) {
   return end ? parts.slice(0, end).concat(glyphs('…')) : []
 }
 
-function detailLines(d, more, width) {
-  if (d.localOnly) return [[part('local-only', 238)], [part('cloud-off', 238)]]
+function windowLabel(w) {
+  if (w.label === 'W') return [part('week',30)]
+  if (w.label === '5H') return [part('hours5',34)]
+  return glyphs(w.label + ' ')
+}
+
+function quotaPages(d) {
+  const pages = []
+  if (!d.groups || !(d.quotaUntil > Date.now()/1000)) return pages
+  const groups = d.groups.slice()
+  if (d.group > 0 && groups[d.group]) groups.unshift(groups.splice(d.group,1)[0])
+  groups.forEach(g => {
+    const live = g.windows.filter(w => !w.reset || w.reset > Date.now()/1000)
+    for (let i = 0; i < live.length; i += 2) pages.push({ name:g.name, windows:live.slice(i,i+2) })
+  })
+  return pages
+}
+
+function remainingLine(group) {
+  let row = group.name === 'Gemini' ? [part('gemini',80)] :
+    group.name === 'C+GPT' ? [part('claude-gpt',80)] : fit(glyphs(group.name),126)
+  row.push(part('remaining',54))
+  group.windows.forEach((w,i) => {
+    if (i) row.push(part('g32',12))
+    row = row.concat(windowLabel(w))
+    const color = w.value <= 15 ? 'red' : w.value <= 40 ? 'yellow' : 'green'
+    const value = glyphs(w.value + w.unit)
+    row = row.concat(w.unit ? value.map(g => part('quota-' + color + '-' + g.key,g.width)) : value.concat(part('times',30)))
+  })
+  return row
+}
+
+function resetLine(w) {
+  if (!w) return []
+  const mins = Math.ceil((w.reset - Date.now()/1000)/60)
+  const label = !w.reset ? '--' : mins >= 1440 ? Math.floor(mins/1440)+'d'+Math.floor(mins%1440/60)+'h'
+    : mins >= 60 ? Math.floor(mins/60)+'h'+pad2(mins%60)+'m' : mins+'m'
+  return windowLabel(w).concat(part('resets',60),glyphs(label))
+}
+
+function gapText(d) {
+  return d.cloud === 'stale' ? '云端状态已过期' : d.cloud === 'partial' ? '云端数据不完整' : '云端任务未接入'
+}
+
+function detailLines(d, more, width, page) {
+  const groups = quotaPages(d)
+  if (more && groups[page]) {
+    const g = groups[page]
+    return [remainingLine(g),resetLine(g.windows[0]),resetLine(g.windows[1])]
+  }
+  if (d.localOnly) {
+    const reason = d.cloud === 'stale' ? 'cloud-stale' : d.cloud === 'partial' ? 'cloud-partial' : 'cloud-off'
+    const lines = [[reason === 'cloud-off' ? part('local-only',238) : part('data-gap',204)], [part(reason,238)]]
+    if (groups.length) lines.push(remainingLine(groups[0]))
+    return lines
+  }
   if (d.state === 'offline') return [[part('sync', 238)], [part('back', 136)]]
   const project = d.project ? glyphs(shortProj(d.project)) : []
   const title = titleGlyphs(d.title)
@@ -233,7 +287,9 @@ function detailLines(d, more, width) {
   const counts = [part('active', 68)].concat(glyphs(space + (d.active || 0)), multi ? glyphs(' ') : gap,
     [part('donecount', 68)], glyphs(space + (d.doneCount || 0)))
   const rows = [context, counts]
-  if (d.quotas && d.quotas.length) rows.push(usageLine(d.quotas))
+  if (groups.length) rows.push(remainingLine(groups[0]))
+  else if (d.quotas && d.quotas.length) rows.push(usageLine(d.quotas))
+  else if (d.partial) rows.push([part('gap',170)])
   return rows
 }
 
@@ -302,6 +358,7 @@ export default {
     tilesTop: 64,
     tilesLeft: 26,
     clockLeft: 150,
+    clockHeight: 150,
     clockTop: 195,
     digits: [],
     firstImages: [],
@@ -361,6 +418,7 @@ export default {
     device.getInfo({
       success: (info) => {
         this.isBand = info.product !== 'wristkit preview'
+        this.sendVisibility()
         if (info.screenWidth && info.screenHeight) {
           this.pageH = Math.round(info.screenHeight * 212 / info.screenWidth)
         }
@@ -370,8 +428,17 @@ export default {
     })
   },
 
+  sendVisibility() {
+    if (!this.isBand || !this.reportVisibility) return
+    const now = Date.now()
+    if (this.shown && this.visibleSent && now - this.visibleSent < 20000) return
+    this.visibleSent = this.shown ? now : 0
+    call('visibility',this.shown)
+  },
+
   onHide() {
     this.shown = false
+    this.sendVisibility()
     this.dismissNotice()
     this.clearFinish()
     clearTimeout(this.clockTimer)
@@ -381,7 +448,9 @@ export default {
   },
 
   onDestroy() {
+    const wasShown = this.shown
     this.shown = false
+    if (wasShown) this.sendVisibility()
     this.dismissNotice()
     this.clearFinish()
     clearTimeout(this.clockTimer)
@@ -392,7 +461,8 @@ export default {
     clearTimeout(this.clockTimer)
     if (!this.shown) return
     const now = Date.now()
-    const next = nowClock()
+    const seconds = this.showSeconds && !this.page && !this.menuOpen && !this.noticeText
+    const next = nowClock(seconds)
     if (next !== this.clock) {
       this.clock = next
       this.renderDigits()
@@ -405,13 +475,25 @@ export default {
       this.rawCards = DEFAULT_CARDS
       this.renderAll()
     }
-    const minute = 60000 - (now % 60000)
-    const delay = this.expires ? Math.min(minute, this.expires - now) : minute
+    const interval = seconds ? 1000 : 60000
+    let delay = interval - now % interval
+    if (this.expires) delay = Math.min(delay,this.expires-now)
+    if (this.page === 2 && this.rawCards[1].groups) {
+      const card = this.rawCards[1]
+      const times = [card.quotaUntil]
+      card.groups.forEach(g => g.windows.forEach(w => times.push(w.reset)))
+      times.forEach(t => { if (t*1000 > now) delay = Math.min(delay,t*1000-now) })
+      this.renderAll()
+    }
     this.clockTimer = setTimeout(() => this.tick(), delay + 50)
   },
 
   onConfig(cfg) {
     if (!cfg) return
+    if (cfg.showSeconds !== undefined) this.showSeconds = cfg.showSeconds === true
+    this.reportVisibility = Number(cfg.desktopMinutes) > 0 || !!cfg.keepAwake
+    this.sendVisibility()
+    this.tick()
     const angle = Number(cfg.orientation)
     if (angle !== 90 && angle !== 270 && angle !== 0) return
     if (this.hasConfig && this.configAngle !== angle) {
@@ -434,7 +516,9 @@ export default {
 
   dismissNotice() {
     clearTimeout(this.noticeTimer)
+    const active = this.noticeText
     this.noticeText = ''
+    if (active) this.tick()
   },
 
   showCompletion(notice) {
@@ -468,6 +552,7 @@ export default {
       // Never alert on a cached snapshot at launch or after a host restart.
       this.showCompletion(value.notice)
     }
+    if (valid) this.sendVisibility()
     this.epoch = value.epoch
     this.revision = value.revision
     const current = this.page && this.rawCards[this.page - 1]
@@ -477,7 +562,7 @@ export default {
     this.rawCards = DEFAULT_CARDS.map((fallback) => {
       if (!valid) return fallback
       const card = value.cards.find((item) => item && item.agent === fallback.agent)
-      if (card && card.agent === 'antigravity' && card.state === 'offline') return NO_LOCAL_AGY
+      if (card && card.agent === 'antigravity' && card.state === 'offline') return Object.assign({},card,NO_LOCAL_AGY)
       return card && THEME[card.state] ? card : fallback
     })
     this.pendingPage = ''
@@ -510,7 +595,6 @@ export default {
     this.menuTop = Math.floor((H - 420) / 2)
     this.tilesTop = Math.floor((H - 412) / 2)
     this.tilesLeft = this.bandAngle === 90 ? 26 : 66
-    this.clockTop = Math.floor((H - 150) / 2)
     this.clockLeft = this.bandAngle === 90 ? 150 : 8
     const edge = Math.max(0, Math.floor((H - 520) / 2))
     this.bodyTop = 68 + edge
@@ -532,10 +616,15 @@ export default {
     const angle = this.bandAngle
     const chars = this.clock.split('')
     if (angle === 270) chars.reverse()
-    this.digits = chars.map((ch, i) => ({
-      key: 'd' + i,
-      src: '/assets/clock/' + (ch === ':' ? 'colon' : ch) + '-' + angle + '.png'
-    }))
+    this.clockHeight = 30 * chars.length
+    this.clockTop = Math.floor((this.pageH - this.clockHeight) / 2)
+    const digits = chars.length === this.digits.length ? this.digits : []
+    chars.forEach((ch, i) => {
+      const src = '/assets/clock/' + (ch === ':' ? 'colon' : ch) + '-' + angle + '.png'
+      if (!digits[i]) digits.push({key:'d'+i,src})
+      else if (digits[i].src !== src) digits[i].src = src
+    })
+    if (digits !== this.digits) this.digits = digits
   },
 
   renderAll() {
@@ -550,7 +639,7 @@ export default {
       return {
         agent: c.agent, vName: c.fullName, cnStatus: c.cnLabel,
         bg: t.bg, accent: t.accent, border: t.border,
-        context: c.localOnly ? '本机暂无新状态' : portraitContext(c, shortProj(c.project)),
+        context: c.localOnly ? (c.partial && c.cloud !== 'off' ? '暂无可靠状态' : '本机暂无新状态') : portraitContext(c, shortProj(c.project)),
         showQuota: typeof pct === 'number' && pct >= 0,
         rightMeta: pct + '%', qColor: quotaColor(pct),
         vQuotaW: Math.round((pct || 0) * 0.52)
@@ -560,13 +649,15 @@ export default {
     const d = this.rawCards[this.page - 1]
     const theme = THEME[d.state]
     const localOnly = d.localOnly
+    const group = quotaPages(d)[0]
     this.detail = {
-      name: d.fullName, status: d.cnLabel,
-      context: localOnly ? '本机暂无新状态' : portraitContext(d, shortProj(d.project)),
+      name: d.source ? 'AGY ' + (d.source === 'cloud' ? '云端' : '本机') : d.fullName, status: d.cnLabel,
+      context: localOnly ? (d.partial && d.cloud !== 'off' ? '暂无可靠状态' : '本机暂无新状态') : portraitContext(d, shortProj(d.project)),
       tool: d.title || d.tool || '',
-      counts: d.state === 'offline' ? (localOnly ? '云端任务未接入' : '等待同步') : '进行 ' + (d.active || 0) + ' · 完成 ' + (d.doneCount || 0),
-      quota: (d.quotas || []).map((q) => q.name + ' ' + q.used + '%').join(' · '),
-      footColor: quotaColor(d.quotaPct), bg: theme.bg, border: theme.border, accent: theme.accent
+      counts: d.state === 'offline' ? (localOnly ? gapText(d) : '等待同步') : '进行 ' + (d.active || 0) + ' · 完成 ' + (d.doneCount || 0),
+      quota: group ? group.name + ' 剩余 ' + group.windows.map(w => w.label + w.value + (w.unit || '次')).join(' ') :
+        d.quotas && d.quotas.length ? '已用 ' + d.quotas.map(q => q.name + ' ' + q.used + '%').join(' · ') : '',
+      footColor: group ? '#d5edff' : quotaColor(d.quotaPct), bg: theme.bg, border: theme.border, accent: theme.accent
     }
   },
 
@@ -587,6 +678,7 @@ export default {
     return {
       agent, no, state: detail.state, cnLabel: detail.cnLabel, dur: detail.dur,
       project: detail.project, title: detail.title, tool: detail.tool, quotas: card.quotas,
+      source:detail.source, group:detail.group, groups:card.groups, quotaUntil:card.quotaUntil, partial:card.partial,
       doneCount: card.doneCount, active: card.active, index, total: order.length,
       attentionElsewhere: card.attention > (detail.state === 'error' || detail.state === 'waiting' ? 1 : 0)
     }
@@ -596,10 +688,16 @@ export default {
     const angle = this.bandAngle
     const span = this.bodyHeight
     const width = Math.min(span, 384)
-    const state = this.more && d.state !== 'offline' ? 'info' : stateKey(d)
-    this.showPager = d.total > 1 && !this.more
-    const rows = detailLines(d, this.more, width)
-    const key = [angle, span, d.agent, state, d.index, d.total, d.attentionElsewhere, JSON.stringify(rows)].join('/')
+    const pages = this.more ? quotaPages(d).length : 0
+    this.moreTotal = pages ? pages + (d.state === 'offline' ? 0 : 1) : 0
+    if (!this.moreIndex || this.moreIndex >= this.moreTotal) this.moreIndex = 0
+    const total = this.more ? this.moreTotal : d.total
+    const index = this.more ? this.moreIndex : d.index
+    const state = this.more && (pages || d.state !== 'offline') ? 'info' : stateKey(d)
+    this.showPager = total > 1
+    const rows = detailLines(d, this.more, width, this.moreIndex)
+    const heading = d.source ? 'agy-' + d.source : d.agent
+    const key = [angle, span, heading, state, index, total, d.attentionElsewhere, JSON.stringify(rows)].join('/')
     if (this.detailKey === key) return
     this.detailKey = key
     const images = []
@@ -614,13 +712,13 @@ export default {
     const four = rows.length === 3
     const middle = four ? 68 : 87
     const stats = four ? 112 : 141
-    line([part(d.agent, titleW), part(state, width - titleW)], four ? 4 : 18, 64)
-    const warning = this.showPager && d.attentionElsewhere
+    line([part(heading, titleW), part(state, width - titleW)], four ? 4 : 18, 64)
+    const warning = !this.more && ((this.showPager && d.attentionElsewhere) || (d.partial && d.active))
     if (warning) line(glyphs('!'), middle, 44, 0)
     const context = fit(rows[0], width - (warning ? 32 : 0))
     line(context, middle, 44, Math.floor((span - lineWidth(context) + (warning ? 32 : 0)) / 2))
     if (this.showPager) {
-      const pager = glyphs((d.index + 1) + '/' + d.total)
+      const pager = glyphs((index + 1) + '/' + total)
       const roomy = lineWidth(rows[1]) + lineWidth(pager) + 88 <= span
       pager.push(roomy ? part('switch', 72) : part('step', 36))
       const size = lineWidth(pager)
@@ -670,9 +768,13 @@ export default {
     if (key === 'exit') {
       if (!this.menuOpen || this.page !== 0) return
       this.closeMenu()
+      this.shown = false
+      this.sendVisibility()
+      clearTimeout(this.clockTimer)
       this.$app.exit()
     } else if (key === 'more' || key === 'less') {
       this.closeMenu()
+      this.moreIndex = 0
       this.more = key === 'more'
       this.renderAll()
     } else if (key === 'flip') this.doFlip()
@@ -688,15 +790,18 @@ export default {
       src: '/assets/detail/action-' + action + '-' + this.bandAngle + '.png'
     }))
     this.menuOpen = true
+    this.tick()
     buzz()
     if (this.menuTimer) clearTimeout(this.menuTimer)
     this.menuTimer = setTimeout(() => {
-      this.menuOpen = false
+      this.closeMenu()
     }, 4500)
   },
 
   closeMenu() {
+    const open = this.menuOpen
     this.menuOpen = false
+    if (open) this.tick()
     if (this.menuTimer) {
       clearTimeout(this.menuTimer)
       this.menuTimer = null
@@ -726,6 +831,7 @@ export default {
     this.pendingPage = ''
     this.more = false
     this.page = next
+    this.tick()
     if (!silent) buzz()
     this.renderAll()
   },
@@ -762,6 +868,11 @@ export default {
 
   stepTask(delta) {
     if (!this.page || !this.showPager || this.finished) return
+    if (this.more) {
+      this.moreIndex = (this.moreIndex + delta + this.moreTotal) % this.moreTotal
+      this.renderAll()
+      return
+    }
     const card = this.rawCards[this.page - 1]
     const order = card.order || []
     if (order.length < 2) return

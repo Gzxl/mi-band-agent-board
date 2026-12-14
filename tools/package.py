@@ -32,8 +32,18 @@ with ZipFile(helper, 'w') as archive:
         entry = ZipInfo(name)
         entry.external_attr = 0o100644 << 16
         archive.writestr(entry, (root / name).read_bytes(), compress_type=ZIP_DEFLATED, compresslevel=9)
+companion = out / f'agent-board-agy-v{version}.zip'
+with ZipFile(companion, 'w') as archive:
+    names = ['hub/agy-usage.mjs', 'hub/cloud-feed.mjs', 'hub/cloud-native.mjs',
+             'hub/config.mjs', 'hub/emit.mjs', 'agent-board/core.js', 'package.json',
+             'docs/antigravity.md', 'docs/hooks.md']
+    names += ['hub/cloud-extension/' + n for n in ('manifest.json', 'observe.js', 'rows.js', 'worker.js')]
+    for name in sorted(names):
+        entry = ZipInfo(name)
+        entry.external_attr = 0o100644 << 16
+        archive.writestr(entry, (root / name).read_bytes(), compress_type=ZIP_DEFLATED, compresslevel=9)
 with (out / 'SHA256SUMS').open('w') as sums:
-    for artifact in (target, helper):
+    for artifact in (target, helper, companion):
         digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
         sums.write(f'{digest}  {artifact.name}\n')
         print(artifact.name, digest)

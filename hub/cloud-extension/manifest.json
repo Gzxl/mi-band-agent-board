@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Agent 看板 · Remote Agents",
+  "version": "0.0.4",
+  "description": "点击后只读同步当前 Antigravity 网页中标有明确状态的远程会话。再次点击停止。",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "action": {"default_title": "开始或停止同步本页可见的云端任务"},
+  "background": {"service_worker": "worker.js"}
+}
