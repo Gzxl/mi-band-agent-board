@@ -2,7 +2,7 @@
 
 把手环横放在键盘旁，抬眼看 Codex 和 Antigravity 的进度。正常完成默认通知一次，遇到审批、提问或明确失败时也会提醒。取消保持静默。
 
-[下载 v0.0.3](https://github.com/Gzxl/mi-band-agent-board/releases/tag/v0.0.3) · [开发日志](docs/dev-log.md) · [v0.0.4 需求清单](docs/roadmap-0.0.4.md) · [整体方案](docs/design.md) · [接入 Hook](docs/hooks.md) · [开发与验证](docs/development.md)
+[下载 v0.0.3 修正版](https://github.com/Gzxl/mi-band-agent-board/releases/tag/v0.0.3-fix) · [开发日志](docs/dev-log.md) · [v0.0.4 需求清单](docs/roadmap-0.0.4.md) · [整体方案](docs/design.md) · [接入 Hook](docs/hooks.md) · [开发与验证](docs/development.md)
 
 | 双 Agent 总览 | 运行中的任务 |
 | --- | --- |
@@ -16,7 +16,7 @@
 
 适配目标为小米手环 9 NFC 和 macOS 上的 [wristkit 0.5.0](https://github.com/zbysir/wristkit/tree/v0.5.0)。先在 wristkit 里完成手环连接。
 
-1. 下载 [agent-board-v0.0.3.zip](https://github.com/Gzxl/mi-band-agent-board/releases/download/v0.0.3/agent-board-v0.0.3.zip)，解压得到 `agent-board` 文件夹。也可使用完整源码中的同名目录。
+1. 下载 [agent-board-v0.0.3-fix.zip](https://github.com/Gzxl/mi-band-agent-board/releases/download/v0.0.3-fix/agent-board-v0.0.3-fix.zip)，解压得到 `agent-board` 文件夹。也可使用完整源码中的同名目录。
 2. 在访达按 `⌘⇧G`，前往 `~/Library/Application Support/miband-pet/apps/`，放入整个文件夹。确认最终路径为 `apps/agent-board/manifest.json`。升级时先把旧目录移到 apps 外备份。
 3. 在 wristkit **右侧向下滚过看板设置**，找到 **App → Agent 看板**。核对读取 `~/.codex/sessions`、`~/.agent-hub` 和通知、点亮手环权限，接受后点 **允许**。显示「收回权限」即已授权。
 4. 点击「装到手环」或「更新」，再点「在手环上打开」。保持 Mac 上的 wristkit 运行，启动一次本地 Codex 任务。
@@ -34,7 +34,7 @@ Codex 默认从本机会话文件获取状态。Mac 推送脚本随应用加载�
 
 ## 让看板显示真实项目名
 
-从 v0.0.3 完整源码目录运行 `python3 hub/sync-labels.py` 即可同步一次。要在 Mac 登录后每 30 秒同步一次，可运行 `python3 hub/label-service.py install`。手环安装 ZIP 不含后台助手。也可以单独下载[名称同步工具包](https://github.com/Gzxl/mi-band-agent-board/releases/download/v0.0.3/agent-board-labels-v0.0.3.zip)，详见[名称同步和隐私](docs/labels.md)。
+从 v0.0.3 完整源码目录运行 `python3 hub/sync-labels.py` 即可同步一次。要在 Mac 登录后每 30 秒同步一次，可运行 `python3 hub/label-service.py install`。手环安装 ZIP 不含后台助手。也可以单独下载[名称同步工具包](https://github.com/Gzxl/mi-band-agent-board/releases/download/v0.0.3-fix/agent-board-labels-v0.0.3.zip)，详见[名称同步和隐私](docs/labels.md)。
 
 在 wristkit 的「项目简称」可填写 `demo=演示;web=网站`。项目简称优先，其次使用工作台项目名、仓库名或目录名。可关闭「显示会话标题」。标题为空时不会拿聊天内容补位。
 
@@ -77,4 +77,4 @@ Codex 默认从本机会话文件获取状态。Mac 推送脚本随应用加载�
 
 **隐私**　推送内容包含项目简称、工具名、任务状态、数量、耗时和可用额度。手环和通知可能被旁人看见。仓库不收集个人会话，安装时无需提供 GitHub 令牌或模型 API 密钥。
 
-**验证范围**　小米手环 9 NFC 已显示真实 Codex 任务。v0.0.3 已通过模拟测试和历史会话回放。前台完成提示、长震、退出和等待追加提醒仍待真机复核。测试时曾遇到 Mac 提交成功但手环未显示系统通知的情况。不同固件的滑动手势、通知和亮屏效果可能有差异。
+**验证范围**　小米手环 9 NFC 已显示真实 Codex 任务。v0.0.3 已通过模拟测试和历史会话回放。修正版的循环翻页、Antigravity 提示，以及前台完成提示、长震、退出和等待追加提醒仍待真机复核。测试时曾遇到 Mac 提交成功但手环未显示系统通知的情况。不同固件的滑动手势、通知和亮屏效果可能有差异。

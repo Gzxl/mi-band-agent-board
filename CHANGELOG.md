@@ -1,10 +1,10 @@
 # 发布记录
 
-## v0.0.3 本地修正 · 2026-12-14（未发布）
+## [v0.0.3 修正版](https://github.com/Gzxl/mi-band-agent-board/releases/tag/v0.0.3-fix) · 2026-12-14
 
 - 横屏多会话支持上下循环翻页，点页码或「切换」看下一条。两侧箭头继续切看板。
 - Mac 快照有效但没有本机 Antigravity 状态时，显示「暂无数据」和云端未接入提示。快照超时仍显示「未同步」。
-- 需从 wristkit 更新手环应用。原有 GitHub 发布包不含这两项修正。
+- 需从 wristkit 更新手环应用。应用版本号仍为 0.0.3。[原版](https://github.com/Gzxl/mi-band-agent-board/releases/tag/v0.0.3)保留供回退。
 
 ## v0.0.3 · 2026-12-13
 
