@@ -2,7 +2,7 @@
 
 把手环横放在键盘旁，抬眼看 Codex 和 Antigravity 的进度。正常完成默认通知一次，遇到审批、提问或明确失败时也会提醒。取消保持静默。
 
-[下载 v0.0.3](https://github.com/Gzxl/mi-band-agent-board/releases/tag/v0.0.3) · [开发日志与待办](docs/dev-log.md) · [整体方案](docs/design.md) · [接入 Hook](docs/hooks.md) · [开发与验证](docs/development.md)
+[下载 v0.0.3](https://github.com/Gzxl/mi-band-agent-board/releases/tag/v0.0.3) · [开发日志](docs/dev-log.md) · [v0.0.4 需求清单](docs/roadmap-0.0.4.md) · [整体方案](docs/design.md) · [接入 Hook](docs/hooks.md) · [开发与验证](docs/development.md)
 
 | 双 Agent 总览 | 运行中的任务 |
 | --- | --- |
