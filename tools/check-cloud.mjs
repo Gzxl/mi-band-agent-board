@@ -6,6 +6,7 @@ import vm from 'node:vm'
 import {pathToFileURL} from 'node:url'
 import {execFileSync} from 'node:child_process'
 import {normalizeUsage} from '../hub/agy-usage.mjs'
+import {checkSource} from '../hub/check-cloud.mjs'
 import {reduceCloud} from '../hub/cloud-feed.mjs'
 import {mergeCloud,matchGroup,agyQuotas} from '../agent-board/core.js'
 
@@ -33,10 +34,19 @@ assert.equal(matchGroup(g,'model-b'),0)
 assert.equal(matchGroup(g,'model-c'),1)
 assert.equal(matchGroup(g,'model-new'),-1)
 assert.equal(matchGroup(g.concat(g),'model-a'),-1)
+const observed=new Map()
 const start={id:'remote-001',state:'running',project:'sample',prompt:'DO_NOT_SAVE'}
 const batch=(at,...tasks)=>({at,tasks})
 let feed=reduceCloud(null,batch(now,start,start),now)
 assert.equal(feed.tasks.length,1)
+assert.equal(checkSource(null,now,observed).health,'off')
+assert.equal(checkSource(feed,now,observed).counts.running,1)
+const finished=reduceCloud(feed,batch(now+2,{...start,state:'done'}),now+2)
+assert.equal(checkSource(finished,now+2,observed).transitions,1)
+assert.equal(checkSource(finished,now+2,observed).transitions,0)
+checkSource(feed,now,observed)
+assert.equal(checkSource(feed,now+95,observed).health,'stale')
+assert.equal(observed.size,0)
 assert.equal(feed.tasks[0].silent,true)
 assert.ok(!JSON.stringify(feed).includes(start.id))
 assert.ok(!JSON.stringify(feed).includes(start.prompt))

@@ -34,7 +34,7 @@ with ZipFile(helper, 'w') as archive:
         archive.writestr(entry, (root / name).read_bytes(), compress_type=ZIP_DEFLATED, compresslevel=9)
 companion = out / f'agent-board-agy-v{version}.zip'
 with ZipFile(companion, 'w') as archive:
-    names = ['hub/agy-usage.mjs', 'hub/cloud-feed.mjs', 'hub/cloud-native.mjs',
+    names = ['hub/agy-usage.mjs', 'hub/check-cloud.mjs', 'hub/cloud-feed.mjs', 'hub/cloud-native.mjs',
              'hub/config.mjs', 'hub/emit.mjs', 'agent-board/core.js', 'package.json',
              'docs/antigravity.md', 'docs/hooks.md']
     names += ['hub/cloud-extension/' + n for n in ('manifest.json', 'observe.js', 'rows.js', 'worker.js')]
